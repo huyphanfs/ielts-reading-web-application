@@ -283,7 +283,8 @@ export function AutoGenerateModal({
 
   const insertGeneratedTest = async (): Promise<string | null> => {
     if (!generated) return null
-    const rawTitle = (generated.passageTitle ?? '').trim()
+    try {
+      const rawTitle = (generated.passageTitle ?? '').trim()
       const title =
         rawTitle ||
         (mode === 'topic' ? topic.trim() : url.trim().replace(/^https?:\/\/(www\.)?/, '').slice(0, 80)) ||
@@ -308,9 +309,7 @@ export function AutoGenerateModal({
         .select('id')
         .single()
 
-      let topicMissing = false
       if (insertRes.error && insertRes.error.message?.toLowerCase().includes('topic')) {
-        topicMissing = true
         insertRes = await supabase
           .from('passages')
           .insert({ ...basePayload, question_count: 0 })
@@ -320,7 +319,7 @@ export function AutoGenerateModal({
 
       if (insertRes.error || !insertRes.data) {
         setError('Could not save the passage to the database. Check your admin permissions.')
-        return
+        return null
       }
       const passageId = insertRes.data.id as string
 
@@ -342,7 +341,7 @@ export function AutoGenerateModal({
 
         if (groupError || !groupData) {
           setError(`Failed to save question group ${gi + 1}.`)
-          return
+          return null
         }
 
         const questionRows = group.questions.map((q) => {
@@ -364,7 +363,7 @@ export function AutoGenerateModal({
           const { error: qError } = await supabase.from('questions').insert(questionRows)
           if (qError) {
             setError(`Failed to save questions for group ${gi + 1}.`)
-            return
+            return null
           }
         }
       }
