@@ -40,6 +40,13 @@ import type { ExamGroup, Passage, PassageTopic, Question, QuestionGroup } from '
 const supabase = createClient()
 const PAGE_SIZE = 10
 
+function getEffectiveQuestionSpan(question: Question, inputType?: QuestionGroup['input_type']): number {
+  if (inputType === 'check_box' && Array.isArray(question.accepted_answers) && question.accepted_answers.length > 1) {
+    return question.accepted_answers.length
+  }
+  return 1
+}
+
 export function PassageManager() {
   const [passages, setPassages] = useState<Passage[]>([])
   const [groups, setGroups] = useState<QuestionGroup[]>([])
@@ -111,11 +118,7 @@ export function PassageManager() {
       const entry = stats[q.passage_id] ?? { rawCount: 0, effectiveCount: 0 }
       entry.rawCount += 1
       const group = groupMap.get(q.group_id)
-      if (group?.input_type === 'check_box' && Array.isArray(q.accepted_answers) && q.accepted_answers.length > 1) {
-        entry.effectiveCount += q.accepted_answers.length
-      } else {
-        entry.effectiveCount += 1
-      }
+      entry.effectiveCount += getEffectiveQuestionSpan(q, group?.input_type)
       stats[q.passage_id] = entry
     }
     return stats
@@ -194,10 +197,7 @@ export function PassageManager() {
     () =>
       attachedQuestions.reduce((sum, q) => {
         const group = groups.find((g) => g.id === q.group_id)
-        if (group?.input_type === 'check_box' && Array.isArray(q.accepted_answers) && q.accepted_answers.length > 1) {
-          return sum + q.accepted_answers.length
-        }
-        return sum + 1
+        return sum + getEffectiveQuestionSpan(q, group?.input_type)
       }, 0),
     [attachedQuestions, groups],
   )
@@ -240,13 +240,27 @@ export function PassageManager() {
     setDrawerOpen(false)
   }
 
+  const computeEffectiveCountFromDb = async (passageId: string) => {
+    const [{ data: dbGroups }, { data: dbQuestions }] = await Promise.all([
+      supabase.from('question_groups').select('id,input_type').eq('passage_id', passageId),
+      supabase.from('questions').select('id,group_id,accepted_answers').eq('passage_id', passageId),
+    ])
+    const groupInputMap = new Map((dbGroups ?? []).map((g) => [g.id, g.input_type as QuestionGroup['input_type']]))
+    return (dbQuestions ?? []).reduce((sum, q) => {
+      const inputType = groupInputMap.get(q.group_id)
+      if (inputType === 'check_box' && Array.isArray(q.accepted_answers) && q.accepted_answers.length > 1) {
+        return sum + q.accepted_answers.length
+      }
+      return sum + 1
+    }, 0)
+  }
+
   const refreshAndSyncCount = async () => {
-    await loadData()
     if (selectedPassageId && selectedPassageId !== 'new') {
-      const { count } = await supabase.from('questions').select('id', { count: 'exact', head: true }).eq('passage_id', selectedPassageId)
-      await supabase.from('passages').update({ question_count: count ?? 0 }).eq('id', selectedPassageId)
-      await loadData()
+      const totalEffective = await computeEffectiveCountFromDb(selectedPassageId)
+      await supabase.from('passages').update({ question_count: totalEffective }).eq('id', selectedPassageId)
     }
+    await loadData()
   }
 
   const savePassage = async (event: React.FormEvent<HTMLFormElement>) => {
@@ -261,7 +275,7 @@ export function PassageManager() {
       is_test_only: testOnly,
       content: sanitizeHtml(content),
       time_limit: Math.max(1, Number(timeLimit) || 20),
-      question_count: attachedQuestions.length,
+      question_count: effectiveQuestionCount,
     }
     const fullPayload = {
       ...basePayload,
@@ -341,7 +355,7 @@ export function PassageManager() {
     }
 
     const targetGroupCount = groups.filter((g) => g.passage_id === target.id).length
-    const targetQuestionCount = questions.filter((q) => q.passage_id === target.id).length
+    const targetQuestionCount = questionStatsByPassage[target.id]?.effectiveCount ?? 0
     const linkedTests = usedByTests ?? []
 
     const confirmMessage = linkedTests.length
@@ -840,7 +854,7 @@ export function PassageManager() {
               }`}
             >
               <span className={`size-2 rounded-full ${countValid ? 'bg-emerald-500' : 'bg-amber-500'}`} />
-              {attachedQuestions.length} câu {countValid ? '· Đạt cấu hình' : '· Cần 13 hoặc 14 câu'}
+              {effectiveQuestionCount} câu {countValid ? '· Đạt cấu hình' : '· Cần 13 hoặc 14 câu'}
             </div>
           </div>
 
