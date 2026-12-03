@@ -25,19 +25,28 @@ export function TestManager() {
 
   const loadData = useCallback(async () => {
     setLoading(true)
-    const [passageResult, testResult, questionResult] = await Promise.all([
+    const [passageResult, testResult, groupResult, questionResult] = await Promise.all([
       supabase.from('passages').select('*').order('passage_part').order('title'),
       supabase.from('tests').select('*').order('created_at', { ascending: false }),
-      supabase.from('questions').select('id,passage_id'),
+      supabase.from('question_groups').select('id,input_type'),
+      supabase.from('questions').select('id,passage_id,group_id,accepted_answers'),
     ])
-    const loadError = passageResult.error ?? testResult.error ?? questionResult.error
+    const loadError = passageResult.error ?? testResult.error ?? groupResult.error ?? questionResult.error
     if (loadError) {
       setError('Không thể tải đề thi hoặc thư viện bài đọc.')
       setLoading(false)
       return
     }
+    const groupInputMap = new Map((groupResult.data ?? []).map((g) => [g.id, g.input_type]))
     const nextCounts: Record<string, number> = {}
-    for (const question of questionResult.data ?? []) nextCounts[question.passage_id] = (nextCounts[question.passage_id] ?? 0) + 1
+    for (const question of questionResult.data ?? []) {
+      const inputType = groupInputMap.get(question.group_id)
+      const span =
+        inputType === 'check_box' && Array.isArray(question.accepted_answers) && question.accepted_answers.length > 1
+          ? question.accepted_answers.length
+          : 1
+      nextCounts[question.passage_id] = (nextCounts[question.passage_id] ?? 0) + span
+    }
     setPassages((passageResult.data ?? []) as Passage[])
     setTests((testResult.data ?? []) as TestRow[])
     setCounts(nextCounts)
