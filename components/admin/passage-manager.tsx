@@ -19,12 +19,14 @@ import {
   Sparkles,
   Tag,
   Trash2,
+  Wand2,
   X,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { QuestionGroupManager } from '@/components/admin/question-group-manager'
 import { RichTextEditor } from '@/components/admin/rich-text-editor'
 import { AIParseTestModal } from '@/components/admin/ai-parse-test-modal'
+import { AutoGenerateModal } from '@/components/admin/auto-generate-modal'
 import { createClient } from '@/lib/supabase/client'
 import { sanitizeHtml } from '@/lib/sanitize'
 import {
@@ -67,6 +69,7 @@ export function PassageManager() {
   const [notice, setNotice] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [aiModalOpen, setAiModalOpen] = useState(false)
+  const [autoGenModalOpen, setAutoGenModalOpen] = useState(false)
 
   const loadData = useCallback(async (preferredId?: string) => {
     setLoading(true)
@@ -715,6 +718,14 @@ export function PassageManager() {
             >
               <Sparkles className="mr-1.5 size-3.5" /> Soạn bài &amp; câu hỏi bằng AI
             </Button>
+
+            <Button
+              type="button"
+              onClick={() => setAutoGenModalOpen(true)}
+              className="h-9 rounded-lg bg-gradient-to-r from-emerald-600 to-teal-600 px-3.5 text-xs font-semibold text-white hover:from-emerald-700 hover:to-teal-700"
+            >
+              <Wand2 className="mr-1.5 size-3.5" /> Tự động tạo đề (AI)
+            </Button>
           </div>
         </div>
 
@@ -766,6 +777,23 @@ export function PassageManager() {
         onSaved={(passageId) => {
           void loadData(passageId).then(() => {
             setNotice('AI đã tạo bài đọc và câu hỏi. Kiểm tra và lưu lại nếu cần.')
+            setError(null)
+          })
+        }}
+      />
+
+      <AutoGenerateModal
+        open={autoGenModalOpen}
+        onClose={() => setAutoGenModalOpen(false)}
+        onSaved={(passageId) => {
+          void loadData(passageId).then(() => {
+            setNotice('Đã xuất bản bài đọc tự động tạo vào thư viện.')
+            setError(null)
+          })
+        }}
+        onLoadIntoForm={(passageId) => {
+          void loadData(passageId).then(() => {
+            setNotice('Đã nạp bài đọc vào biểu mẫu thủ công bên dưới — bạn có thể chỉnh sửa và lưu.')
             setError(null)
           })
         }}
