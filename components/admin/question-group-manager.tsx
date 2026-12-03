@@ -50,6 +50,13 @@ function getPlainPreview(html: string | null | undefined): string {
     .trim()
 }
 
+function getQuestionSpan(question: Question, inputType: ExamGroup['input_type']): number {
+  if (inputType === 'check_box' && Array.isArray(question.accepted_answers) && question.accepted_answers.length > 1) {
+    return question.accepted_answers.length
+  }
+  return 1
+}
+
 type Props = { group: ExamGroup; onChanged: () => void }
 
 export function QuestionGroupManager({ group, onChanged }: Props) {
@@ -62,6 +69,11 @@ export function QuestionGroupManager({ group, onChanged }: Props) {
   const [sharedOptions, setSharedOptions] = useState(() => getInitialSharedOptions(group))
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
+
+  const effectiveGroupCount = group.questions.reduce(
+    (sum, question) => sum + getQuestionSpan(question, inputType),
+    0,
+  )
 
   const handleCategoryChange = (nextCategory: string) => {
     const prevDefaults = DEFAULT_OPTIONS_BY_CATEGORY[category]?.join('\n') ?? ''
@@ -109,7 +121,9 @@ export function QuestionGroupManager({ group, onChanged }: Props) {
   }
 
   const removeQuestion = async (question: Question) => {
-    if (!window.confirm(`Xóa câu ${question.question_number}?`)) return
+    const span = getQuestionSpan(question, inputType)
+    const label = span > 1 ? `${question.question_number}–${question.question_number + span - 1}` : `${question.question_number}`
+    if (!window.confirm(`Xóa câu ${label}?`)) return
     const { error: deleteError } = await supabase.from('questions').delete().eq('id', question.id)
     if (deleteError) setError('Không thể xóa câu hỏi.')
     else onChanged()
@@ -120,11 +134,16 @@ export function QuestionGroupManager({ group, onChanged }: Props) {
     return parsed.length ? parsed : (DEFAULT_OPTIONS_BY_CATEGORY[category] ?? [])
   })()
 
+  const nextQuestionNumber = Math.max(
+    0,
+    ...group.questions.map((question) => question.question_number + getQuestionSpan(question, inputType) - 1),
+  ) + 1
+
   return <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
     <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 bg-slate-50/70 px-4 py-3 sm:px-5">
       <button type="button" onClick={() => setExpanded((value) => !value)} aria-expanded={expanded} className="flex min-w-0 items-center gap-3 text-left">
         <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-sky-100 text-xs font-bold text-sky-700">{group.group_order}</span>
-        <span className="min-w-0"><span className="block truncate text-sm font-bold text-slate-900">{group.question_category}</span><span className="text-xs text-slate-500">{group.questions.length} câu · {group.input_type}</span></span>
+        <span className="min-w-0"><span className="block truncate text-sm font-bold text-slate-900">{group.question_category}</span><span className="text-xs text-slate-500">{effectiveGroupCount} câu · {group.input_type}</span></span>
         {expanded ? <ChevronUp className="size-4 text-slate-400" /> : <ChevronDown className="size-4 text-slate-400" />}
       </button>
       <div className="flex items-center gap-1.5">
@@ -144,21 +163,25 @@ export function QuestionGroupManager({ group, onChanged }: Props) {
       <div className="flex justify-end"><Button onClick={() => void saveGroup()} disabled={saving} size="sm" className="rounded-lg bg-sky-600 text-white hover:bg-sky-700"><Save className="mr-1.5 size-3.5" />{saving ? 'Đang lưu' : 'Lưu nhóm câu hỏi'}</Button></div>
 
       <div className="border-t border-slate-100 pt-4">
-        <div className="mb-3 flex items-center justify-between"><h4 className="text-sm font-bold text-slate-900">Câu hỏi trong nhóm</h4><span className="rounded-full bg-slate-100 px-2 py-1 text-xs font-semibold text-slate-600">{group.questions.length}</span></div>
+        <div className="mb-3 flex items-center justify-between"><h4 className="text-sm font-bold text-slate-900">Câu hỏi trong nhóm</h4><span className="rounded-full bg-slate-100 px-2 py-1 text-xs font-semibold text-slate-600">{effectiveGroupCount}</span></div>
         {editing && <div className="mb-4"><QuestionEditor
           group={{ ...group, question_category: category, input_type: inputType, shared_options: effectiveSharedOptions }}
           question={editing === 'new' ? null : editing}
-          nextNumber={Math.max(0, ...group.questions.map((question) => question.question_number)) + 1}
+          nextNumber={nextQuestionNumber}
           onSaved={() => { setEditing(null); onChanged() }}
           onCancel={() => setEditing(null)}
         /></div>}
         {group.questions.length ? <ul className="divide-y divide-slate-100">{group.questions.map((question) => {
           const explanationPreview = getPlainPreview(question.explanation)
+          const span = getQuestionSpan(question, inputType)
+          const badgeText = span > 1
+            ? `${question.question_number}–${question.question_number + span - 1}`
+            : String(question.question_number)
           return (
             <li key={question.id} className="flex items-start justify-between gap-3 py-3 first:pt-0">
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-2">
-                  <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-sky-50 text-[10px] font-bold text-sky-700">{question.question_number}</span>
+                  <span className="flex h-6 min-w-6 shrink-0 items-center justify-center rounded-full bg-sky-50 px-1.5 text-[10px] font-bold text-sky-700">{badgeText}</span>
                   <p className="truncate text-sm font-medium text-slate-800">{getPlainPreview(question.question_text) || 'Câu hỏi trong nội dung dùng chung'}</p>
                 </div>
                 <p className="mt-1 pl-8 text-xs text-slate-600">
@@ -175,8 +198,8 @@ export function QuestionGroupManager({ group, onChanged }: Props) {
                 )}
               </div>
               <div className="flex shrink-0 gap-1">
-                <Button variant="ghost" size="icon-sm" aria-label={`Sửa câu ${question.question_number}`} onClick={() => setEditing(question)}><Pencil className="size-3.5" /></Button>
-                <Button variant="ghost" size="icon-sm" aria-label={`Xóa câu ${question.question_number}`} onClick={() => void removeQuestion(question)} className="text-slate-400 hover:text-rose-700"><Trash2 className="size-3.5" /></Button>
+                <Button variant="ghost" size="icon-sm" aria-label={`Sửa câu ${badgeText}`} onClick={() => setEditing(question)}><Pencil className="size-3.5" /></Button>
+                <Button variant="ghost" size="icon-sm" aria-label={`Xóa câu ${badgeText}`} onClick={() => void removeQuestion(question)} className="text-slate-400 hover:text-rose-700"><Trash2 className="size-3.5" /></Button>
               </div>
             </li>
           )
