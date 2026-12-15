@@ -5,80 +5,119 @@ function sleep(ms: number) {
 }
 
 export type GeminiResult =
-  | { ok: true; text: string }
+  | { ok: true; text: string; modelUsed: string }
   | { ok: false; status: number; errorText: string }
 
 export type GeminiOptions = {
+  systemInstruction?: string
   temperature?: number
   maxOutputTokens?: number
   tools?: Array<Record<string, unknown>>
   timeoutMs?: number
 }
 
-export async function callGeminiJson(apiKey: string, prompt: string, options: GeminiOptions = {}): Promise<GeminiResult> {
-  const configuredModel = process.env.GEMINI_MODEL?.trim()
-  const primaryModel = configuredModel || 'gemini-2.5-flash'
-  const fallbackModels = [
-    'gemini-2.5-flash',
-    'gemini-2.5-flash-lite',
-    'gemini-3-flash-preview',
-  ].filter((model) => model !== primaryModel)
+/**
+ * Hỗ trợ 1 key (GEMINI_API_KEY) hoặc nhiều key cách nhau bằng dấu phẩy (GEMINI_API_KEYS)
+ */
+export function getGeminiApiKeys(): string[] {
+  const multi = process.env.GEMINI_API_KEYS?.split(',')
+    .map((k) => k.trim())
+    .filter(Boolean)
+  if (multi && multi.length > 0) return multi
 
-  const attempts: Array<{ model: string; delayBeforeMs: number }> = [
-    { model: primaryModel, delayBeforeMs: 0 },
-    { model: primaryModel, delayBeforeMs: 1200 },
-    ...fallbackModels.map((model) => ({ model, delayBeforeMs: 400 })),
+  const single = process.env.GEMINI_API_KEY?.trim()
+  return single ? [single] : []
+}
+
+export async function callGeminiJson(
+  apiKeyOrKeys: string | string[],
+  prompt: string,
+  options: GeminiOptions = {},
+): Promise<GeminiResult> {
+  const apiKeys = Array.isArray(apiKeyOrKeys)
+    ? apiKeyOrKeys.filter(Boolean)
+    : [apiKeyOrKeys].filter(Boolean)
+
+  if (apiKeys.length === 0) {
+    return { ok: false, status: 500, errorText: 'Missing GEMINI_API_KEY' }
+  }
+
+  const configuredModel = process.env.GEMINI_MODEL?.trim()
+  // Ưu tiên flash-lite trước để tiết kiệm quota & chạy nhanh hơn
+  const defaultOrder = [
+    'gemini-2.5-flash-lite',
+    'gemini-2.5-flash',
+    'gemini-3-flash-preview',
   ]
+  const models = configuredModel
+    ? [configuredModel, ...defaultOrder.filter((m) => m !== configuredModel)]
+    : defaultOrder
 
   let lastStatus = 502
   let lastErrorText = ''
 
-  for (const attempt of attempts) {
-    if (attempt.delayBeforeMs > 0) {
-      await sleep(attempt.delayBeforeMs)
-    }
-
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${attempt.model}:generateContent`
-    const generationConfig: Record<string, unknown> = {
-      responseMimeType: 'application/json',
-      temperature: options.temperature ?? 0.1,
-    }
-    if (options.maxOutputTokens) {
-      generationConfig.maxOutputTokens = options.maxOutputTokens
-    }
-    if (attempt.model.startsWith('gemini-2.5')) {
-      generationConfig.thinkingConfig = { thinkingBudget: 0 }
-    }
-
-    try {
-      const response = await fetch(url, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-goog-api-key': apiKey,
-        },
-        body: JSON.stringify({
-          contents: [{ role: 'user', parts: [{ text: prompt }] }],
-          generationConfig,
-          ...(options.tools ? { tools: options.tools } : {}),
-        }),
-        signal: AbortSignal.timeout(options.timeoutMs ?? 25000),
-      })
-
-      if (response.ok) {
-        const data = await response.json()
-        const text = data?.candidates?.[0]?.content?.parts?.[0]?.text
-        if (text) return { ok: true, text }
-        lastStatus = 502
-        lastErrorText = 'Gemini returned no content.'
-      } else {
-        lastStatus = response.status
-        lastErrorText = await response.text()
-        if (!RETRYABLE_STATUSES.has(response.status)) break
+  for (const apiKey of apiKeys) {
+    for (const model of models) {
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`
+      const generationConfig: Record<string, unknown> = {
+        responseMimeType: 'application/json',
+        temperature: options.temperature ?? 0.1,
       }
-    } catch (err) {
-      lastStatus = 504
-      lastErrorText = err instanceof Error ? err.message : 'Gemini request timeout'
+      if (options.maxOutputTokens) {
+        generationConfig.maxOutputTokens = options.maxOutputTokens
+      }
+      if (model.startsWith('gemini-2.5')) {
+        generationConfig.thinkingConfig = { thinkingBudget: 0 }
+      }
+
+      const payload: Record<string, unknown> = {
+        contents: [{ role: 'user', parts: [{ text: prompt }] }],
+        generationConfig,
+      }
+      if (options.systemInstruction) {
+        payload.systemInstruction = {
+          parts: [{ text: options.systemInstruction }],
+        }
+      }
+      if (options.tools) {
+        payload.tools = options.tools
+      }
+
+      try {
+        const response = await fetch(url, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': apiKey,
+          },
+          body: JSON.stringify(payload),
+          signal: AbortSignal.timeout(options.timeoutMs ?? 25000),
+        })
+
+        if (response.ok) {
+          const data = await response.json()
+          const text = data?.candidates?.[0]?.content?.parts?.[0]?.text
+          if (text) return { ok: true, text, modelUsed: model }
+          lastStatus = 502
+          lastErrorText = 'Gemini returned no content.'
+        } else {
+          lastStatus = response.status
+          lastErrorText = await response.text()
+
+          // Nếu lỗi không phải dạng retryable (vd: 400 Bad Request, 401/403 Key sai) thì dừng model loop
+          if (!RETRYABLE_STATUSES.has(response.status)) {
+            break
+          }
+
+          // Nếu 429: chuyển ngay sang model khác (không ngủ lâu, không retry lại cùng model)
+          if (response.status !== 429) {
+            await sleep(300)
+          }
+        }
+      } catch (err) {
+        lastStatus = 504
+        lastErrorText = err instanceof Error ? err.message : 'Gemini request timeout'
+      }
     }
   }
 
