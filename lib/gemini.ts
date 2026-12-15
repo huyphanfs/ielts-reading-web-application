@@ -16,9 +16,6 @@ export type GeminiOptions = {
   timeoutMs?: number
 }
 
-/**
- * Hỗ trợ 1 key (GEMINI_API_KEY) hoặc nhiều key cách nhau bằng dấu phẩy (GEMINI_API_KEYS)
- */
 export function getGeminiApiKeys(): string[] {
   const multi = process.env.GEMINI_API_KEYS?.split(',')
     .map((k) => k.trim())
@@ -43,10 +40,11 @@ export async function callGeminiJson(
   }
 
   const configuredModel = process.env.GEMINI_MODEL?.trim()
-  // Ưu tiên flash-lite trước để tiết kiệm quota & chạy nhanh hơn
+  // Ưu tiên gemini-2.5-flash qua tất cả các key trước để đảm bảo bóc tách chuẩn,
+  // nếu tất cả key đều hết lượt mới chuyển sang flash-lite và 3-flash-preview.
   const defaultOrder = [
-    'gemini-2.5-flash-lite',
     'gemini-2.5-flash',
+    'gemini-2.5-flash-lite',
     'gemini-3-flash-preview',
   ]
   const models = configuredModel
@@ -56,8 +54,8 @@ export async function callGeminiJson(
   let lastStatus = 502
   let lastErrorText = ''
 
-  for (const apiKey of apiKeys) {
-    for (const model of models) {
+  for (const model of models) {
+    for (const apiKey of apiKeys) {
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`
       const generationConfig: Record<string, unknown> = {
         responseMimeType: 'application/json',
@@ -103,13 +101,9 @@ export async function callGeminiJson(
         } else {
           lastStatus = response.status
           lastErrorText = await response.text()
-
-          // Nếu lỗi không phải dạng retryable (vd: 400 Bad Request, 401/403 Key sai) thì dừng model loop
           if (!RETRYABLE_STATUSES.has(response.status)) {
-            break
+            return { ok: false, status: lastStatus, errorText: lastErrorText }
           }
-
-          // Nếu 429: chuyển ngay sang model khác (không ngủ lâu, không retry lại cùng model)
           if (response.status !== 429) {
             await sleep(300)
           }
