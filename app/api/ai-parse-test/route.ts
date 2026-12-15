@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { PASSAGE_TOPICS, parsePassageTopics } from '@/lib/types'
+import { callGeminiJson, extractJsonObject, getGeminiApiKeys } from '@/lib/gemini'
 
 export const maxDuration = 60
 
@@ -9,172 +10,110 @@ const corsHeaders = {
   'Access-Control-Allow-Headers': 'Content-Type, Authorization',
 }
 
-const QUESTIONS_SYSTEM_PROMPT = `You are an expert IELTS Reading test parser. Given ONLY the questions section of an IELTS Reading test (possibly containing HTML tags like <img>, <strong>, <em>, <u>, <table>), extract the structured question groups and return a JSON object.
+/**
+ * Rút trích thẻ <img> thành placeholder [[IMG_0]] và dọn dẹp thuộc tính HTML thừa
+ * để giảm tối đa lượng token gửi lên Gemini.
+ */
+function compactHtmlForAI(html: string): { cleaned: string; images: string[] } {
+  const images: string[] = []
+  let cleaned = html.replace(/<img\b[^>]*>/gi, (match) => {
+    const idx = images.length
+    images.push(match)
+    return `[[IMG_${idx}]]`
+  })
 
-Return JSON with this exact schema:
-{
-  "passageTitle": "string - title if found in header, otherwise empty string",
-  "suggested_topics": ["up to 2 topics strictly from: ${PASSAGE_TOPICS.join(', ')}"],
-  "duration_minutes": number (default 20),
-  "question_groups": [
-    {
-      "instruction": "string - the instruction text for this group (preserve HTML formatting or <img> if present)",
-      "question_category": "one of: 'Matching Information to a Paragraph', 'Matching Headings', 'Matching Features', 'True/False/Not Given', 'Yes/No/Not Given', 'Multiple Choice', 'Summary Completion', 'Note Completion', 'Table Completion', 'Short Answer'",
-      "input_type": "one of: 'combo_box' (single answer), 'check_box' (multiple answers like 'Choose TWO'), 'text_box' (fill in blank)",
-      "shared_content": "string or null - HTML content with [number] placeholders for inline answers (preserve any <img> or <table> tags inside), or null",
-      "shared_options": ["A. ...", "B. ..."] or null,
-      "questions": [
-        {
-          "question_number": number,
-          "question_text": "string or null (preserve <img> or basic formatting if present)",
-          "options": ["A. ...", "B. ..."] or null,
-          "accepted_answers": [],
-          "explanation": null
-        }
-      ]
+  cleaned = cleaned
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/\s+(?:style|class|id|dir|lang|data-[\w-]+)=("[^"]*"|'[^']*')/gi, '')
+    .replace(/<\/?(?:span|font|div)\b[^>]*>/gi, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+
+  return { cleaned, images }
+}
+
+/**
+ * Khôi phục lại thẻ <img> gốc vào toàn bộ chuỗi trong object JSON trả về
+ */
+function restoreImagesInObject<T>(value: T, images: string[]): T {
+  if (images.length === 0) return value
+  if (typeof value === 'string') {
+    return value.replace(/\[\[IMG_(\d+)\]\]/g, (_, idx) => images[Number(idx)] ?? '') as T
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => restoreImagesInObject(item, images)) as T
+  }
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {}
+    for (const [k, v] of Object.entries(value)) {
+      out[k] = restoreImagesInObject(v, images)
     }
-  ]
+    return out as T
+  }
+  return value
 }
 
-Critical rules:
-- Extract ONLY questions and group structures. Leave accepted_answers as [] and explanation as null unless explicitly embedded right inside the question prompt.
-- For suggested_topics, infer 1 or at most 2 relevant topics strictly from the allowed list based on the passage title and question content.
-- Preserve any <img ...> tags that belong to a group's instruction, shared_content (such as diagrams/flow-charts/maps), or an individual question_text.
-- Support en-dash (–) and hyphen (-) in question ranges: "Questions 1–6", "Questions 1-6".
-- For "Choose TWO letters" covering e.g. Questions 11–12, create ONE question with question_number: 11 and input_type: "check_box".
-- For Summary/Note/Table/Diagram Completion, use shared_content with [number] placeholders and input_type "text_box". Wrap each [number] placeholder in <strong> tags, e.g. <strong>[23]</strong>.
-- For Matching Headings/Features/Information, use input_type "combo_box" with shared_options listing all options.
-- For Matching Information to a Paragraph, set shared_options to null — the paragraph letters (A-F) are already stated in the instruction text.
-- For Matching Headings, keep the list of headings in shared_options ONLY. Do NOT duplicate the heading list in the instruction field. Normalize Roman numerals so each always ends with a period (e.g. "i.", "ii.", "iii.", "iv.", "v.").
-- For Matching Features, normalize each shared_options item so the leading letter always ends with a period (e.g. "A.", "B.", "C.", "D.").
-- For Multiple Choice (single or Choose TWO/THREE), normalize each option so the leading letter always ends with a period (e.g. "A.", "B.", "C.").
-- For True/False/Not Given and Yes/No/Not Given, use input_type "combo_box" with shared_options null.
-- Output ONLY valid JSON, no markdown.`
-
-const ANSWERS_SYSTEM_PROMPT = `You are an expert IELTS Reading answer key & explanation parser. Given an Answer Key & Explanations text/HTML (in English, Vietnamese, or bilingual) AND a list of existing questions from the test, match each answer and explanation to its exact question_number.
-
-Return JSON with this exact schema:
+const QUESTIONS_SYSTEM_PROMPT = `Expert IELTS Reading parser. Extract question groups to strict JSON.
+Schema:
 {
-  "answers": [
-    {
-      "question_number": number,
-      "accepted_answers": ["TRUE"] or ["B"] or ["B", "D"] or ["exact answer", "alternative answer"],
-      "explanation": "string or null - concise Vietnamese explanation (preserve any <img ...> or <strong>/<em> tags that belong to this question's explanation)"
-    }
-  ]
+  "passageTitle": "string (empty if none)",
+  "suggested_topics": ["1-2 topics strictly from: ${PASSAGE_TOPICS.join(', ')}"],
+  "duration_minutes": 20,
+  "question_groups": [{
+    "instruction": "string (keep HTML & [[IMG_n]])",
+    "question_category": "Matching Information to a Paragraph|Matching Headings|Matching Features|True/False/Not Given|Yes/No/Not Given|Multiple Choice|Summary Completion|Note Completion|Table Completion|Short Answer",
+    "input_type": "combo_box|check_box|text_box",
+    "shared_content": "HTML with <strong>[n]</strong> placeholders or null",
+    "shared_options": ["A. ..."] or null,
+    "questions": [{
+      "question_number": 1,
+      "question_text": "string or null",
+      "options": ["A. ..."] or null,
+      "accepted_answers": [],
+      "explanation": null
+    }]
+  }]
 }
+Rules:
+- Keep all [[IMG_n]] tokens exactly where they belong.
+- Support both – and - in ranges.
+- "Choose TWO/THREE letters" (e.g. Q11-12): create ONE question with starting question_number (11) and input_type "check_box".
+- Completion types: use shared_content with <strong>[n]</strong> and input_type "text_box".
+- Matching Info to Paragraph / TFNG / YNNG: input_type "combo_box", shared_options null.
+- Matching Headings: put headings in shared_options ONLY (normalized "i.", "ii.", ...), do not duplicate in instruction.
+- Normalize option prefixes with a period ("A.", "B.", "i.", "ii.").
+- If Answer Key is NOT provided, leave accepted_answers: [] and explanation: null. If Answer Key IS provided, fill accepted_answers (array of valid variations) and concise Vietnamese explanation.
+- Output ONLY valid JSON.`
 
-Critical rules:
-- Match every question_number provided in the existing questions list.
-- If an answer has alternatives separated by "/" or "OR" (e.g. "1985 / nineteen eighty-five"), include all valid variations in accepted_answers.
-- For "Choose TWO letters" questions (e.g. "11 & 12: B, D" or "11-12: B, D"), map both letters ["B", "D"] to the starting question_number (e.g. 11) matching the existing question list.
-- Preserve any <img ...> tags associated with a specific question's explanation.
-- Keep explanations clear, accurate, and in Vietnamese (or preserve the user's provided explanation).
-- Output ONLY valid JSON, no markdown.`
-
-const RETRYABLE_STATUSES = new Set([404, 408, 429, 500, 502, 503, 504])
-
-function sleep(ms: number) {
-  return new Promise((resolve) => setTimeout(resolve, ms))
+const ANSWERS_SYSTEM_PROMPT = `Expert IELTS Reading answer key parser. Match answers & explanations to the exact question_number list provided.
+Schema:
+{
+  "answers": [{
+    "question_number": 1,
+    "accepted_answers": ["TRUE"],
+    "explanation": "concise Vietnamese explanation (keep [[IMG_n]], <strong>, <em>) or null"
+  }]
 }
+Rules:
+- Match every question_number in the list.
+- Split alternatives ("/" or "OR") into accepted_answers array.
+- For "Choose TWO/THREE" (e.g. "11-12: B, D"), map ["B", "D"] to the starting question_number (11).
+- Keep all [[IMG_n]] tokens in place.
+- Output ONLY valid JSON.`
 
 export async function OPTIONS() {
   return new NextResponse(null, { status: 200, headers: corsHeaders })
 }
 
-function stripMarkdownFences(text: string): string {
-  return text
-    .replace(/^```(?:json)?\s*\n?/i, '')
-    .replace(/\n?```\s*$/i, '')
-    .trim()
-}
-
-function extractJsonObject(text: string): string {
-  const cleaned = stripMarkdownFences(text)
-  try {
-    JSON.parse(cleaned)
-    return cleaned
-  } catch {
-    const start = cleaned.indexOf('{')
-    const end = cleaned.lastIndexOf('}')
-    if (start !== -1 && end > start) return cleaned.slice(start, end + 1)
-    return cleaned
-  }
-}
-
-async function callGeminiWithFallback(apiKey: string, fullPrompt: string) {
-  const configuredModel = process.env.GEMINI_MODEL?.trim()
-  const primaryModel = configuredModel || 'gemini-2.5-flash'
-  const fallbackModels = [
-    'gemini-2.5-flash',
-    'gemini-2.5-flash-lite',
-    'gemini-3-flash-preview',
-  ].filter((model) => model !== primaryModel)
-
-  const attempts: Array<{ model: string; delayBeforeMs: number }> = [
-    { model: primaryModel, delayBeforeMs: 0 },
-    { model: primaryModel, delayBeforeMs: 1200 },
-    ...fallbackModels.map((model) => ({ model, delayBeforeMs: 400 })),
-  ]
-
-  let lastStatus = 502
-  let lastErrorText = ''
-
-  for (const attempt of attempts) {
-    if (attempt.delayBeforeMs > 0) {
-      await sleep(attempt.delayBeforeMs)
-    }
-
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${attempt.model}:generateContent`
-    const generationConfig: Record<string, unknown> = {
-      responseMimeType: 'application/json',
-      temperature: 0.1,
-    }
-    if (attempt.model.startsWith('gemini-2.5')) {
-      generationConfig.thinkingConfig = { thinkingBudget: 0 }
-    }
-
-    try {
-      const response = await fetch(url, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-goog-api-key': apiKey,
-        },
-        body: JSON.stringify({
-          contents: [{ role: 'user', parts: [{ text: fullPrompt }] }],
-          generationConfig,
-        }),
-        signal: AbortSignal.timeout(25000),
-      })
-
-      if (response.ok) {
-        const data = await response.json()
-        const text = data?.candidates?.[0]?.content?.parts?.[0]?.text
-        if (text) return { ok: true as const, text }
-        lastStatus = 502
-        lastErrorText = 'Gemini không trả về nội dung.'
-      } else {
-        lastStatus = response.status
-        lastErrorText = await response.text()
-        if (!RETRYABLE_STATUSES.has(response.status)) break
-      }
-    } catch (err) {
-      lastStatus = 504
-      lastErrorText = err instanceof Error ? err.message : 'Timeout khi gọi Gemini API'
-    }
-  }
-
-  return { ok: false as const, status: lastStatus, errorText: lastErrorText }
-}
-
 export async function POST(request: NextRequest) {
   try {
     const body = await request.json()
-    const apiKey = process.env.GEMINI_API_KEY
-    if (!apiKey) {
+    const apiKeys = getGeminiApiKeys()
+    if (apiKeys.length === 0) {
       return NextResponse.json(
-        { error: 'Chưa cấu hình GEMINI_API_KEY trong biến môi trường.' },
+        { error: 'Chưa cấu hình GEMINI_API_KEY hoặc GEMINI_API_KEYS trong biến môi trường.' },
         { status: 500, headers: corsHeaders },
       )
     }
@@ -182,25 +121,30 @@ export async function POST(request: NextRequest) {
     const mode: 'questions' | 'answers' = body?.mode === 'answers' ? 'answers' : 'questions'
 
     if (mode === 'answers') {
-      const answerContent = typeof body?.answerContent === 'string' ? body.answerContent.trim() : ''
+      const rawAnswerContent = typeof body?.answerContent === 'string' ? body.answerContent.trim() : ''
       const existingQuestions = Array.isArray(body?.existingQuestions) ? body.existingQuestions : []
 
-      if (answerContent.length < 5) {
+      if (rawAnswerContent.length < 5) {
         return NextResponse.json(
           { error: 'Vui lòng nhập nội dung đáp án & giải thích.' },
           { status: 400, headers: corsHeaders },
         )
       }
 
-      const fullPrompt = `${ANSWERS_SYSTEM_PROMPT}
+      const { cleaned: answerContent, images } = compactHtmlForAI(rawAnswerContent)
 
---- EXISTING QUESTIONS IN THIS PASSAGE ---
-${JSON.stringify(existingQuestions, null, 2)}
+      // Nén danh sách câu hỏi hiện có để tiết kiệm token
+      const compactQuestions = existingQuestions.map((q: Record<string, unknown>) => ({
+        n: q.question_number,
+        type: q.input_type,
+      }))
 
---- ANSWER KEY & EXPLANATIONS INPUT ---
-${answerContent}`
+      const userPrompt = `QUESTIONS: ${JSON.stringify(compactQuestions)}\n\nANSWER KEY:\n${answerContent}`
 
-      const aiRes = await callGeminiWithFallback(apiKey, fullPrompt)
+      const aiRes = await callGeminiJson(apiKeys, userPrompt, {
+        systemInstruction: ANSWERS_SYSTEM_PROMPT,
+      })
+
       if (!aiRes.ok) {
         return NextResponse.json(
           { error: `Lỗi Gemini API (${aiRes.status}): ${aiRes.errorText.slice(0, 240)}` },
@@ -209,7 +153,7 @@ ${answerContent}`
       }
 
       try {
-        const parsed = JSON.parse(extractJsonObject(aiRes.text))
+        const parsed = restoreImagesInObject(JSON.parse(extractJsonObject(aiRes.text)), images)
         return NextResponse.json({ result: parsed }, { headers: corsHeaders })
       } catch {
         return NextResponse.json(
@@ -219,34 +163,45 @@ ${answerContent}`
       }
     }
 
-    // Mode: 'questions'
-    const questionContent = typeof body?.questionContent === 'string'
-      ? body.questionContent.trim()
-      : (typeof body?.questionText === 'string' ? body.questionText.trim() : '')
+    // Mode: 'questions' (có hỗ trợ gộp thêm answerContent nếu truyền vào để tiết kiệm 50% lượt gọi)
+    const rawQuestionContent =
+      typeof body?.questionContent === 'string'
+        ? body.questionContent.trim()
+        : typeof body?.questionText === 'string'
+          ? body.questionText.trim()
+          : ''
 
-    if (questionContent.length < 15) {
+    if (rawQuestionContent.length < 15) {
       return NextResponse.json(
         { error: 'Vui lòng dán nội dung câu hỏi (ít nhất 15 ký tự).' },
         { status: 400, headers: corsHeaders },
       )
     }
 
+    const rawOptionalAnswers = typeof body?.answerContent === 'string' ? body.answerContent.trim() : ''
+    const combinedRaw = rawOptionalAnswers
+      ? `${rawQuestionContent}\n\n--- ANSWER KEY ---\n${rawOptionalAnswers}`
+      : rawQuestionContent
+
+    const { cleaned: cleanedContent, images } = compactHtmlForAI(combinedRaw)
+
     const questionTypes: string[] = Array.isArray(body?.questionTypes) ? body.questionTypes : []
     const questionCount: number = typeof body?.questionCount === 'number' ? body.questionCount : 13
-    const passageContext = typeof body?.passageTitle === 'string' && body.passageTitle.trim()
-      ? `Passage title: "${body.passageTitle.trim()}".`
-      : ''
+    const passageTitle = typeof body?.passageTitle === 'string' ? body.passageTitle.trim() : ''
 
-    const extraInstructions: string[] = []
-    if (passageContext) extraInstructions.push(`- ${passageContext}`)
-    if (questionTypes.length) extraInstructions.push(`- Focus on these question types: ${questionTypes.join(', ')}.`)
-    if (questionCount) extraInstructions.push(`- Expect approximately ${questionCount} questions total across all question groups.`)
+    const metaParts: string[] = []
+    if (passageTitle) metaParts.push(`Title: "${passageTitle}"`)
+    if (questionTypes.length) metaParts.push(`Types: ${questionTypes.join(', ')}`)
+    if (questionCount) metaParts.push(`Expected count: ~${questionCount}`)
 
-    const fullPrompt = extraInstructions.length
-      ? `${QUESTIONS_SYSTEM_PROMPT}\n\nAdditional requirements:\n${extraInstructions.join('\n')}\n\n--- QUESTIONS CONTENT TO PARSE ---\n${questionContent}`
-      : `${QUESTIONS_SYSTEM_PROMPT}\n\n--- QUESTIONS CONTENT TO PARSE ---\n${questionContent}`
+    const userPrompt = metaParts.length
+      ? `${metaParts.join(' | ')}\n\n${cleanedContent}`
+      : cleanedContent
 
-    const aiRes = await callGeminiWithFallback(apiKey, fullPrompt)
+    const aiRes = await callGeminiJson(apiKeys, userPrompt, {
+      systemInstruction: QUESTIONS_SYSTEM_PROMPT,
+    })
+
     if (!aiRes.ok) {
       if (aiRes.status === 503) {
         return NextResponse.json(
@@ -256,7 +211,7 @@ ${answerContent}`
       }
       if (aiRes.status === 429) {
         return NextResponse.json(
-          { error: 'API Key chạm giới hạn lượt gọi (429). Vui lòng đợi ít giây rồi thử lại.' },
+          { error: 'API Key chạm giới hạn lượt gọi (429). Vui lòng đợi ít giây hoặc thêm key vào GEMINI_API_KEYS.' },
           { status: 429, headers: corsHeaders },
         )
       }
@@ -267,7 +222,10 @@ ${answerContent}`
     }
 
     try {
-      const parsed = JSON.parse(extractJsonObject(aiRes.text)) as Record<string, unknown>
+      const parsed = restoreImagesInObject(
+        JSON.parse(extractJsonObject(aiRes.text)) as Record<string, unknown>,
+        images,
+      )
       if (Array.isArray(parsed.suggested_topics)) {
         parsed.suggested_topics = parsePassageTopics(parsed.suggested_topics.map(String).join(', '))
       }
