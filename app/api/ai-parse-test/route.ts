@@ -11,7 +11,7 @@ const corsHeaders = {
 }
 
 /**
- * Dọn HTML cho phần Câu hỏi: rút gọn thẻ <img> thành [[IMG_n]] và giữ dấu xuống dòng
+ * Dọn HTML cho phần Câu hỏi: tách <img> thành [[IMG_n]] và giữ dấu xuống dòng
  */
 function compactHtmlForAI(html: string): { cleaned: string; images: string[] } {
   const images: string[] = []
@@ -38,8 +38,8 @@ function compactHtmlForAI(html: string): { cleaned: string; images: string[] } {
 }
 
 /**
- * Dọn HTML cho phần Đáp án & Giải thích: giữ nguyên cấu trúc đoạn, gạch đầu dòng,
- * chữ in đậm/nghiêng để không làm mất định dạng bài giải chi tiết của người dùng.
+ * Dọn HTML cho phần Đáp án & Giải thích:
+ * Xóa các thẻ bullet/đoạn rỗng gây lỗi dấu chấm (•) nhưng giữ nguyên nội dung, chữ đậm/nghiêng và ảnh.
  */
 function compactAnswerHtmlForAI(html: string): { cleaned: string; images: string[] } {
   const images: string[] = []
@@ -54,10 +54,42 @@ function compactAnswerHtmlForAI(html: string): { cleaned: string; images: string
     .replace(/\s+(?:style|class|id|dir|lang|data-[\w-]+)=("[^"]*"|'[^']*')/gi, '')
     .replace(/<\/?(?:span|font)\b[^>]*>/gi, '')
     .replace(/&nbsp;/gi, ' ')
+    // Loại bỏ các thẻ li, p, div rỗng hoặc chỉ chứa dấu chấm bullet thừa
+    .replace(/<(?:li|p|div)\b[^>]*>(?:\s|<br\s*\/?>|[•·▪●])+<\/(?:li|p|div)>/gi, '')
+    .replace(/<li\b[^>]*>\s*<\/li>/gi, '')
+    .replace(/<(?:ul|ol)\b[^>]*>\s*<\/(?:ul|ol)>/gi, '')
+    .replace(/<(?:p|div)\b[^>]*>\s*<\/(?:p|div)>/gi, '')
     .replace(/[ \t]{2,}/g, ' ')
     .trim()
 
   return { cleaned, images }
+}
+
+/**
+ * Hậu xử lý HTML giải thích sau khi AI trả về để đảm bảo trình bày sạch đẹp
+ */
+function cleanExplanationHtml(html: string | null): string | null {
+  if (!html || typeof html !== 'string') return null
+  const cleaned = html
+    // Xóa thẻ rỗng và bullet thừa
+    .replace(/<(?:li|p|div)\b[^>]*>(?:\s|<br\s*\/?>|[•·▪●])+<\/(?:li|p|div)>/gi, '')
+    .replace(/<li\b[^>]*>\s*<\/li>/gi, '')
+    .replace(/<(?:ul|ol)\b[^>]*>\s*<\/(?:ul|ol)>/gi, '')
+    .replace(/<(?:p|div)\b[^>]*>\s*<\/(?:p|div)>/gi, '')
+    .replace(/(?:<br\s*\/?>\s*){2,}/gi, '<br>')
+    // Xóa tiêu đề nhóm câu hỏi nếu còn sót ở đầu (vd: "Questions 27–31: Yes / No / Not Given")
+    .replace(
+      /^(?:<p[^>]*>\s*)?(?:<strong>)?Questions?\s+\d+\s*[–-]\s*\d+[^<\n]*(?:<\/strong>)?\s*(?:<\/p>|<br\s*\/?>|\n)/i,
+      '',
+    )
+    // Xóa dòng lặp lại số câu & đáp án ở đầu (vd: "27. NO")
+    .replace(
+      /^(?:<p[^>]*>\s*)?(?:<strong>)?\d+\.\s*(?:TRUE|FALSE|NOT GIVEN|YES|NO|[A-Z]{1,3}|[ivxlcdmIVXLCDM]+|[A-Z0-9\s/-]{1,30})(?:<\/strong>)?\s*(?:<\/p>|<br\s*\/?>|\n)/,
+      '',
+    )
+    .trim()
+
+  return cleaned || null
 }
 
 function restoreImagesInObject<T>(value: T, images: string[]): T {
@@ -119,7 +151,7 @@ Critical rules:
 - Leave accepted_answers as [] and explanation as null unless an Answer Key section is explicitly included.
 - Output ONLY valid JSON, no markdown.`
 
-const ANSWERS_SYSTEM_PROMPT = `You are an expert IELTS Reading answer key & explanation parser. Match each answer and its FULL detailed explanation to its exact question_number.
+const ANSWERS_SYSTEM_PROMPT = `You are an expert IELTS Reading answer key & explanation parser. Match each answer and its FULL detailed explanation to its exact question_number, formatted cleanly in HTML.
 
 Return JSON with this exact schema:
 {
@@ -127,15 +159,19 @@ Return JSON with this exact schema:
     {
       "question_number": number,
       "accepted_answers": ["TRUE"],
-      "explanation": "string or null - FULL verbatim explanation preserving all sections, quotes, line breaks, HTML tags (<p>, <br>, <ul>, <li>, <strong>, <em>, <u>), and [[IMG_n]]"
+      "explanation": "string or null - clean semantic HTML preserving 100% of the user's explanation text"
     }
   ]
 }
 
 Critical rules:
 - Match every question_number provided in the existing questions list.
-- DO NOT summarize, shorten, paraphrase, or omit any part of the user's provided explanation. Keep the ENTIRE explanation text and structure intact (including sections like "Vị trí dẫn chứng", "Phân tích đối chiếu", English quotes, bullet points, etc.).
-- Preserve HTML formatting (<p>, <br>, <ul>, <li>, <strong>, <em>, <u>) and all [[IMG_n]] placeholders so line breaks and formatting render properly.
+- KEEP 100% OF THE USER'S EXPLANATION CONTENT VERBATIM: Never summarize, shorten, paraphrase, or omit any sentence, quote, paragraph reference, or analysis.
+- CLEAN FORMATTING:
+  - Do NOT include group headers (e.g., "Questions 27–31: Yes / No / Not Given") or repeat the question number/answer header (e.g., "27. NO") inside the explanation field.
+  - Format each section as clean paragraphs using <p>...</p>, bolding labels like <p><strong>Vị trí dẫn chứng:</strong> ...</p> and <p><strong>Phân tích đối chiếu:</strong> ...</p>, and italicizing English quotes with <em>"..."</em>.
+  - Remove all stray or empty bullet points (<ul>, <li>•</li>). Only use <ul><li>...</li></ul> if there is a genuine multi-item list.
+  - Preserve all [[IMG_n]] placeholders exactly in place.
 - ONLY write a brief explanation yourself if the input contains bare answer keys with no explanation provided.
 - Split alternative answers separated by "/" or "OR" into the accepted_answers array.
 - For "Choose TWO/THREE letters" (e.g. "11-12: B, D"), map ["B", "D"] to the starting question_number (11).
@@ -175,7 +211,7 @@ export async function POST(request: NextRequest) {
         type: q.input_type,
       }))
 
-      const userPrompt = `EXISTING QUESTIONS:\n${JSON.stringify(compactQuestions)}\n\nANSWER KEY & FULL EXPLANATIONS (KEEP COMPLETE TEXT VERBATIM):\n${answerContent}`
+      const userPrompt = `EXISTING QUESTIONS:\n${JSON.stringify(compactQuestions)}\n\nANSWER KEY & FULL EXPLANATIONS (KEEP COMPLETE CONTENT, CLEAN HTML FORMAT):\n${answerContent}`
 
       const aiRes = await callGeminiJson(apiKeys, userPrompt, {
         systemInstruction: ANSWERS_SYSTEM_PROMPT,
@@ -190,7 +226,24 @@ export async function POST(request: NextRequest) {
       }
 
       try {
-        const parsed = restoreImagesInObject(JSON.parse(extractJsonObject(aiRes.text)), images)
+        const parsed = restoreImagesInObject(
+          JSON.parse(extractJsonObject(aiRes.text)) as {
+            answers?: Array<{
+              question_number: number
+              accepted_answers: string[]
+              explanation: string | null
+            }>
+          },
+          images,
+        )
+
+        if (Array.isArray(parsed.answers)) {
+          parsed.answers = parsed.answers.map((item) => ({
+            ...item,
+            explanation: cleanExplanationHtml(item.explanation),
+          }))
+        }
+
         return NextResponse.json({ result: parsed }, { headers: corsHeaders })
       } catch {
         return NextResponse.json(
