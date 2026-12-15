@@ -11,8 +11,7 @@ const corsHeaders = {
 }
 
 /**
- * Rút trích thẻ <img> thành [[IMG_n]] và dọn dẹp HTML rác nhưng VẪN GIỮ DẤU XUỐNG DÒNG
- * để AI nhận diện rõ ranh giới từng câu hỏi và nhóm câu hỏi.
+ * Dọn HTML cho phần Câu hỏi: rút gọn thẻ <img> thành [[IMG_n]] và giữ dấu xuống dòng
  */
 function compactHtmlForAI(html: string): { cleaned: string; images: string[] } {
   const images: string[] = []
@@ -33,6 +32,29 @@ function compactHtmlForAI(html: string): { cleaned: string; images: string[] } {
     .replace(/[ \t]{2,}/g, ' ')
     .replace(/\n[ \t]+/g, '\n')
     .replace(/\n{3,}/g, '\n\n')
+    .trim()
+
+  return { cleaned, images }
+}
+
+/**
+ * Dọn HTML cho phần Đáp án & Giải thích: giữ nguyên cấu trúc đoạn, gạch đầu dòng,
+ * chữ in đậm/nghiêng để không làm mất định dạng bài giải chi tiết của người dùng.
+ */
+function compactAnswerHtmlForAI(html: string): { cleaned: string; images: string[] } {
+  const images: string[] = []
+  let cleaned = html.replace(/<img\b[^>]*>/gi, (match) => {
+    const idx = images.length
+    images.push(match)
+    return `[[IMG_${idx}]]`
+  })
+
+  cleaned = cleaned
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/\s+(?:style|class|id|dir|lang|data-[\w-]+)=("[^"]*"|'[^']*')/gi, '')
+    .replace(/<\/?(?:span|font)\b[^>]*>/gi, '')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/[ \t]{2,}/g, ' ')
     .trim()
 
   return { cleaned, images }
@@ -97,7 +119,7 @@ Critical rules:
 - Leave accepted_answers as [] and explanation as null unless an Answer Key section is explicitly included.
 - Output ONLY valid JSON, no markdown.`
 
-const ANSWERS_SYSTEM_PROMPT = `You are an expert IELTS Reading answer key & explanation parser. Match each answer and explanation to its exact question_number.
+const ANSWERS_SYSTEM_PROMPT = `You are an expert IELTS Reading answer key & explanation parser. Match each answer and its FULL detailed explanation to its exact question_number.
 
 Return JSON with this exact schema:
 {
@@ -105,16 +127,18 @@ Return JSON with this exact schema:
     {
       "question_number": number,
       "accepted_answers": ["TRUE"],
-      "explanation": "string or null - concise Vietnamese explanation (preserve [[IMG_n]], <strong>, <em>)"
+      "explanation": "string or null - FULL verbatim explanation preserving all sections, quotes, line breaks, HTML tags (<p>, <br>, <ul>, <li>, <strong>, <em>, <u>), and [[IMG_n]]"
     }
   ]
 }
 
-Rules:
+Critical rules:
 - Match every question_number provided in the existing questions list.
-- Split alternatives separated by "/" or "OR" into accepted_answers array.
+- DO NOT summarize, shorten, paraphrase, or omit any part of the user's provided explanation. Keep the ENTIRE explanation text and structure intact (including sections like "Vị trí dẫn chứng", "Phân tích đối chiếu", English quotes, bullet points, etc.).
+- Preserve HTML formatting (<p>, <br>, <ul>, <li>, <strong>, <em>, <u>) and all [[IMG_n]] placeholders so line breaks and formatting render properly.
+- ONLY write a brief explanation yourself if the input contains bare answer keys with no explanation provided.
+- Split alternative answers separated by "/" or "OR" into the accepted_answers array.
 - For "Choose TWO/THREE letters" (e.g. "11-12: B, D"), map ["B", "D"] to the starting question_number (11).
-- Preserve all [[IMG_n]] tokens in place.
 - Output ONLY valid JSON, no markdown.`
 
 export async function OPTIONS() {
@@ -145,16 +169,17 @@ export async function POST(request: NextRequest) {
         )
       }
 
-      const { cleaned: answerContent, images } = compactHtmlForAI(rawAnswerContent)
+      const { cleaned: answerContent, images } = compactAnswerHtmlForAI(rawAnswerContent)
       const compactQuestions = existingQuestions.map((q: Record<string, unknown>) => ({
         n: q.question_number,
         type: q.input_type,
       }))
 
-      const userPrompt = `EXISTING QUESTIONS:\n${JSON.stringify(compactQuestions)}\n\nANSWER KEY & EXPLANATIONS:\n${answerContent}`
+      const userPrompt = `EXISTING QUESTIONS:\n${JSON.stringify(compactQuestions)}\n\nANSWER KEY & FULL EXPLANATIONS (KEEP COMPLETE TEXT VERBATIM):\n${answerContent}`
 
       const aiRes = await callGeminiJson(apiKeys, userPrompt, {
         systemInstruction: ANSWERS_SYSTEM_PROMPT,
+        timeoutMs: 45000,
       })
 
       if (!aiRes.ok) {
@@ -212,6 +237,7 @@ export async function POST(request: NextRequest) {
 
     const aiRes = await callGeminiJson(apiKeys, userPrompt, {
       systemInstruction: QUESTIONS_SYSTEM_PROMPT,
+      timeoutMs: 35000,
     })
 
     if (!aiRes.ok) {
