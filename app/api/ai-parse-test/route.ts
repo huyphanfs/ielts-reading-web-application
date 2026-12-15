@@ -11,8 +11,8 @@ const corsHeaders = {
 }
 
 /**
- * Rút trích thẻ <img> thành placeholder [[IMG_0]] và dọn dẹp thuộc tính HTML thừa
- * để giảm tối đa lượng token gửi lên Gemini.
+ * Rút trích thẻ <img> thành [[IMG_n]] và dọn dẹp HTML rác nhưng VẪN GIỮ DẤU XUỐNG DÒNG
+ * để AI nhận diện rõ ranh giới từng câu hỏi và nhóm câu hỏi.
  */
 function compactHtmlForAI(html: string): { cleaned: string; images: string[] } {
   const images: string[] = []
@@ -24,19 +24,20 @@ function compactHtmlForAI(html: string): { cleaned: string; images: string[] } {
 
   cleaned = cleaned
     .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(?:p|div|li|tr|h[1-6])>/gi, '\n')
+    .replace(/<(?:p|div)\b[^>]*>/gi, '')
     .replace(/\s+(?:style|class|id|dir|lang|data-[\w-]+)=("[^"]*"|'[^']*')/gi, '')
-    .replace(/<\/?(?:span|font|div)\b[^>]*>/gi, ' ')
+    .replace(/<\/?(?:span|font)\b[^>]*>/gi, '')
     .replace(/&nbsp;/gi, ' ')
     .replace(/[ \t]{2,}/g, ' ')
+    .replace(/\n[ \t]+/g, '\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim()
 
   return { cleaned, images }
 }
 
-/**
- * Khôi phục lại thẻ <img> gốc vào toàn bộ chuỗi trong object JSON trả về
- */
 function restoreImagesInObject<T>(value: T, images: string[]): T {
   if (images.length === 0) return value
   if (typeof value === 'string') {
@@ -55,53 +56,66 @@ function restoreImagesInObject<T>(value: T, images: string[]): T {
   return value
 }
 
-const QUESTIONS_SYSTEM_PROMPT = `Expert IELTS Reading parser. Extract question groups to strict JSON.
-Schema:
-{
-  "passageTitle": "string (empty if none)",
-  "suggested_topics": ["1-2 topics strictly from: ${PASSAGE_TOPICS.join(', ')}"],
-  "duration_minutes": 20,
-  "question_groups": [{
-    "instruction": "string (keep HTML & [[IMG_n]])",
-    "question_category": "Matching Information to a Paragraph|Matching Headings|Matching Features|True/False/Not Given|Yes/No/Not Given|Multiple Choice|Summary Completion|Note Completion|Table Completion|Short Answer",
-    "input_type": "combo_box|check_box|text_box",
-    "shared_content": "HTML with <strong>[n]</strong> placeholders or null",
-    "shared_options": ["A. ..."] or null,
-    "questions": [{
-      "question_number": 1,
-      "question_text": "string or null",
-      "options": ["A. ..."] or null,
-      "accepted_answers": [],
-      "explanation": null
-    }]
-  }]
-}
-Rules:
-- Keep all [[IMG_n]] tokens exactly where they belong.
-- Support both – and - in ranges.
-- "Choose TWO/THREE letters" (e.g. Q11-12): create ONE question with starting question_number (11) and input_type "check_box".
-- Completion types: use shared_content with <strong>[n]</strong> and input_type "text_box".
-- Matching Info to Paragraph / TFNG / YNNG: input_type "combo_box", shared_options null.
-- Matching Headings: put headings in shared_options ONLY (normalized "i.", "ii.", ...), do not duplicate in instruction.
-- Normalize option prefixes with a period ("A.", "B.", "i.", "ii.").
-- If Answer Key is NOT provided, leave accepted_answers: [] and explanation: null. If Answer Key IS provided, fill accepted_answers (array of valid variations) and concise Vietnamese explanation.
-- Output ONLY valid JSON.`
+const QUESTIONS_SYSTEM_PROMPT = `You are an expert IELTS Reading test parser. Extract ALL structured question groups from the provided IELTS Reading questions content and return a valid JSON object.
 
-const ANSWERS_SYSTEM_PROMPT = `Expert IELTS Reading answer key parser. Match answers & explanations to the exact question_number list provided.
-Schema:
+Return JSON with this exact schema:
 {
-  "answers": [{
-    "question_number": 1,
-    "accepted_answers": ["TRUE"],
-    "explanation": "concise Vietnamese explanation (keep [[IMG_n]], <strong>, <em>) or null"
-  }]
+  "passageTitle": "string - title if found in header, otherwise empty string",
+  "suggested_topics": ["up to 2 topics strictly from: ${PASSAGE_TOPICS.join(', ')}"],
+  "duration_minutes": 20,
+  "question_groups": [
+    {
+      "instruction": "string - the instruction text for this group (preserve HTML formatting or [[IMG_n]] if present)",
+      "question_category": "one of: 'Matching Information to a Paragraph', 'Matching Headings', 'Matching Features', 'True/False/Not Given', 'Yes/No/Not Given', 'Multiple Choice', 'Summary Completion', 'Note Completion', 'Table Completion', 'Short Answer'",
+      "input_type": "one of: 'combo_box' (single answer), 'check_box' (multiple answers like 'Choose TWO'), 'text_box' (fill in blank)",
+      "shared_content": "string or null - HTML content with <strong>[number]</strong> placeholders for inline answers (preserve any [[IMG_n]] or <table> tags inside), or null",
+      "shared_options": ["A. ...", "B. ..."] or null,
+      "questions": [
+        {
+          "question_number": number,
+          "question_text": "string or null (preserve [[IMG_n]] or basic formatting if present)",
+          "options": ["A. ...", "B. ..."] or null,
+          "accepted_answers": [],
+          "explanation": null
+        }
+      ]
+    }
+  ]
 }
+
+Critical rules:
+- You MUST extract every question group present in the input. Never return an empty question_groups array when numbered questions exist.
+- Preserve all [[IMG_n]] tokens exactly where they belong.
+- Support en-dash (–) and hyphen (-) in question ranges: "Questions 33–36", "Questions 37-40".
+- For "Choose TWO letters" covering e.g. Questions 11–12, create ONE question with question_number: 11 and input_type: "check_box".
+- For Summary/Note/Table/Diagram Completion (with or without a word/option box), use shared_content with <strong>[number]</strong> placeholders and input_type "text_box" (if there is an option box like A-I, put those options in shared_options).
+- For Matching Headings/Features/Information, use input_type "combo_box" with shared_options listing all options (e.g. ["A. ...", "B. ..."]).
+- For Matching Information to a Paragraph, set shared_options to null.
+- For Matching Headings, keep headings in shared_options ONLY (normalized "i.", "ii.", ...), do not duplicate in instruction.
+- Normalize leading letters/numerals with a period ("A.", "B.", "i.", "ii.").
+- For True/False/Not Given and Yes/No/Not Given, use input_type "combo_box" with shared_options null.
+- Leave accepted_answers as [] and explanation as null unless an Answer Key section is explicitly included.
+- Output ONLY valid JSON, no markdown.`
+
+const ANSWERS_SYSTEM_PROMPT = `You are an expert IELTS Reading answer key & explanation parser. Match each answer and explanation to its exact question_number.
+
+Return JSON with this exact schema:
+{
+  "answers": [
+    {
+      "question_number": number,
+      "accepted_answers": ["TRUE"],
+      "explanation": "string or null - concise Vietnamese explanation (preserve [[IMG_n]], <strong>, <em>)"
+    }
+  ]
+}
+
 Rules:
-- Match every question_number in the list.
-- Split alternatives ("/" or "OR") into accepted_answers array.
-- For "Choose TWO/THREE" (e.g. "11-12: B, D"), map ["B", "D"] to the starting question_number (11).
-- Keep all [[IMG_n]] tokens in place.
-- Output ONLY valid JSON.`
+- Match every question_number provided in the existing questions list.
+- Split alternatives separated by "/" or "OR" into accepted_answers array.
+- For "Choose TWO/THREE letters" (e.g. "11-12: B, D"), map ["B", "D"] to the starting question_number (11).
+- Preserve all [[IMG_n]] tokens in place.
+- Output ONLY valid JSON, no markdown.`
 
 export async function OPTIONS() {
   return new NextResponse(null, { status: 200, headers: corsHeaders })
@@ -132,14 +146,12 @@ export async function POST(request: NextRequest) {
       }
 
       const { cleaned: answerContent, images } = compactHtmlForAI(rawAnswerContent)
-
-      // Nén danh sách câu hỏi hiện có để tiết kiệm token
       const compactQuestions = existingQuestions.map((q: Record<string, unknown>) => ({
         n: q.question_number,
         type: q.input_type,
       }))
 
-      const userPrompt = `QUESTIONS: ${JSON.stringify(compactQuestions)}\n\nANSWER KEY:\n${answerContent}`
+      const userPrompt = `EXISTING QUESTIONS:\n${JSON.stringify(compactQuestions)}\n\nANSWER KEY & EXPLANATIONS:\n${answerContent}`
 
       const aiRes = await callGeminiJson(apiKeys, userPrompt, {
         systemInstruction: ANSWERS_SYSTEM_PROMPT,
@@ -163,7 +175,7 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    // Mode: 'questions' (có hỗ trợ gộp thêm answerContent nếu truyền vào để tiết kiệm 50% lượt gọi)
+    // Mode: 'questions'
     const rawQuestionContent =
       typeof body?.questionContent === 'string'
         ? body.questionContent.trim()
@@ -190,13 +202,13 @@ export async function POST(request: NextRequest) {
     const passageTitle = typeof body?.passageTitle === 'string' ? body.passageTitle.trim() : ''
 
     const metaParts: string[] = []
-    if (passageTitle) metaParts.push(`Title: "${passageTitle}"`)
-    if (questionTypes.length) metaParts.push(`Types: ${questionTypes.join(', ')}`)
-    if (questionCount) metaParts.push(`Expected count: ~${questionCount}`)
+    if (passageTitle) metaParts.push(`Passage title: "${passageTitle}"`)
+    if (questionTypes.length) metaParts.push(`Expected types: ${questionTypes.join(', ')}`)
+    if (questionCount) metaParts.push(`Expected question count: ~${questionCount}`)
 
     const userPrompt = metaParts.length
-      ? `${metaParts.join(' | ')}\n\n${cleanedContent}`
-      : cleanedContent
+      ? `${metaParts.join('\n')}\n\n--- QUESTIONS CONTENT ---\n${cleanedContent}`
+      : `--- QUESTIONS CONTENT ---\n${cleanedContent}`
 
     const aiRes = await callGeminiJson(apiKeys, userPrompt, {
       systemInstruction: QUESTIONS_SYSTEM_PROMPT,
