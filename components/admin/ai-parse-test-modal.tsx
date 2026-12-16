@@ -165,7 +165,23 @@ function hasBulletPrefix(text: string): boolean {
   return /^[•\-*▪◦‣–—]\s+/.test(trimmed)
 }
 
-function convertListsToExplicitParagraphs(doc: Document) {
+function stripLeadingBulletFromElement(el: HTMLElement) {
+  const walker = el.ownerDocument.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+  let firstText: Text | null = null
+  let current = walker.nextNode()
+  while (current) {
+    if ((current.nodeValue ?? '').trim().length > 0) {
+      firstText = current as Text
+      break
+    }
+    current = walker.nextNode()
+  }
+  if (firstText && firstText.nodeValue) {
+    firstText.nodeValue = firstText.nodeValue.replace(/^[\s\u00a0]*[•·▪●◦‣*–—\-]\s+/, '')
+  }
+}
+
+function convertListsToExplicitParagraphs(doc: Document, stripBullets = false) {
   const lists = Array.from(doc.body.querySelectorAll('ol, ul'))
   // Duyệt từ trong ra ngoài để xử lý tốt cả danh sách lồng nhau
   for (const list of lists.reverse()) {
@@ -192,6 +208,10 @@ function convertListsToExplicitParagraphs(doc: Document) {
         p.appendChild(li.firstChild)
       }
 
+      if (stripBullets) {
+        stripLeadingBulletFromElement(p)
+      }
+
       const currentText = p.textContent ?? ''
       if (isOrdered) {
         if (!hasExplicitNumberPrefix(currentText, currentNum)) {
@@ -200,7 +220,7 @@ function convertListsToExplicitParagraphs(doc: Document) {
           p.insertBefore(prefixEl, p.firstChild)
         }
         currentNum += 1
-      } else if (currentText.trim() && !hasBulletPrefix(currentText)) {
+      } else if (!stripBullets && currentText.trim() && !hasBulletPrefix(currentText)) {
         p.insertBefore(doc.createTextNode('• '), p.firstChild)
       }
 
@@ -272,7 +292,7 @@ function splitParagraphsOnBr(doc: Document) {
   }
 }
 
-function normalizeClipboardHtml(rawHtml: string): string {
+function normalizeClipboardHtml(rawHtml: string, options: { stripBullets?: boolean } = {}): string {
   if (typeof window === 'undefined' || !rawHtml.trim()) return rawHtml
 
   const doc = new DOMParser().parseFromString(rawHtml, 'text/html')
@@ -280,8 +300,8 @@ function normalizeClipboardHtml(rawHtml: string): string {
   // Xóa thẻ rác từ Word / Google Docs / trình duyệt
   doc.querySelectorAll('script, style, meta, link, title, xml, o\\:p').forEach((el) => el.remove())
 
-  // 1. Chuyển <ol><li> và <ul><li> thành các đoạn <p> có số câu tường minh (1., 2., 7., ...)
-  convertListsToExplicitParagraphs(doc)
+  // 1. Chuyển <ol><li> và <ul><li> thành các đoạn <p> (tự bỏ bullet nếu stripBullets = true)
+  convertListsToExplicitParagraphs(doc, Boolean(options.stripBullets))
 
   // 2. Chuyển <span style="..."> (Google Docs / MS Word) thành thẻ ngữ nghĩa <strong>, <em>, <u>, <sub>, <sup>
   const spans = Array.from(doc.body.querySelectorAll('span'))
@@ -384,11 +404,21 @@ function normalizeClipboardHtml(rawHtml: string): string {
   // 7. Tách các thẻ <p> có chứa <br> thành từng thẻ <p> độc lập
   splitParagraphsOnBr(doc)
 
+  // 8. Nếu bật stripBullets (ô Đáp án & Giải thích), loại bỏ ký tự bullet đầu mọi đoạn và xóa đoạn trống
+  if (options.stripBullets) {
+    for (const p of Array.from(doc.body.querySelectorAll('p'))) {
+      stripLeadingBulletFromElement(p)
+      if (!p.textContent?.trim() && !p.querySelector('img, table')) {
+        p.remove()
+      }
+    }
+  }
+
   return doc.body.innerHTML
 }
 
-function sanitizeRichPaste(html: string): string {
-  const normalized = normalizeClipboardHtml(html)
+function sanitizeRichPaste(html: string, options: { stripBullets?: boolean } = {}): string {
+  const normalized = normalizeClipboardHtml(html, options)
   const clean = DOMPurify.sanitize(normalized, {
     USE_PROFILES: { html: true },
     ALLOWED_TAGS: [
@@ -441,7 +471,7 @@ function escapeHtmlText(text: string) {
     .replace(/>/g, '&gt;')
 }
 
-function plainTextToHtml(text: string): string {
+function plainTextToHtml(text: string, options: { stripBullets?: boolean } = {}): string {
   const normalized = text.replace(/\r\n?/g, '\n').trim()
   if (!normalized) return ''
 
@@ -449,7 +479,10 @@ function plainTextToHtml(text: string): string {
   const paragraphs: string[] = []
 
   for (const rawLine of lines) {
-    const trimmed = rawLine.trim()
+    let trimmed = rawLine.trim()
+    if (options.stripBullets) {
+      trimmed = trimmed.replace(/^[•·▪●◦‣*–—\-]\s+/, '').trim()
+    }
     if (!trimmed) continue
     paragraphs.push(`<p>${escapeHtmlText(trimmed)}</p>`)
   }
@@ -600,12 +633,16 @@ function RichFormatTextBox({
   editorRef,
   minHeight = 170,
   onContentChange,
+  stripBullets = false,
+  compactSpacing = false,
 }: {
   label: string
   placeholder: string
   editorRef: React.RefObject<HTMLDivElement | null>
   minHeight?: number
   onContentChange?: () => void
+  stripBullets?: boolean
+  compactSpacing?: boolean
 }) {
   const fileInputRef = useRef<HTMLInputElement>(null)
   const [uploadingImage, setUploadingImage] = useState(false)
@@ -719,7 +756,7 @@ function RichFormatTextBox({
 
     let cleanHtml = ''
     if (html && html.trim()) {
-      cleanHtml = sanitizeRichPaste(html)
+      cleanHtml = sanitizeRichPaste(html, { stripBullets })
     }
 
     // Nếu HTML bị gộp thành 1 đoạn duy nhất trong khi text/plain có nhiều dòng (copy từ PDF/chat), ưu tiên giữ xuống dòng từ text/plain
@@ -734,7 +771,7 @@ function RichFormatTextBox({
     const hasRichMedia = /<(?:img|table)\b/i.test(cleanHtml)
 
     if ((!cleanHtml || (plainLineCount >= 2 && htmlParagraphCount <= 1 && !hasRichMedia)) && plain) {
-      cleanHtml = plainTextToHtml(plain)
+      cleanHtml = plainTextToHtml(plain, { stripBullets })
     }
 
     if (cleanHtml && editorRef.current) {
@@ -755,7 +792,7 @@ function RichFormatTextBox({
       currentHtml
         .replace(/(<br\s*\/?>\s*)+/gi, '</p><p>'),
     )
-    const normalizedHtml = sanitizeRichPaste(withSplitLines)
+    const normalizedHtml = sanitizeRichPaste(withSplitLines, { stripBullets })
 
     if (normalizedHtml) {
       el.innerHTML = normalizedHtml
@@ -843,7 +880,7 @@ function RichFormatTextBox({
           onPaste={handlePaste}
           data-placeholder={placeholder}
           style={{ minHeight }}
-          className="rich-content max-h-[300px] overflow-y-auto break-words px-4 py-3 text-sm leading-relaxed text-slate-800 outline-none [overflow-wrap:anywhere] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-sky-400 [&:empty]:before:text-slate-400 [&:empty]:before:content-[attr(data-placeholder)]"
+          className={`${compactSpacing ? 'rich-content-compact' : 'rich-content'} max-h-[300px] overflow-y-auto break-words px-4 py-3 text-sm leading-relaxed text-slate-800 outline-none [overflow-wrap:anywhere] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-sky-400 [&:empty]:before:text-slate-400 [&:empty]:before:content-[attr(data-placeholder)]`}
         />
       </div>
 
@@ -1671,6 +1708,8 @@ export function AIParseTestModal({
               placeholder="Dán Answer Key & Giải thích chi tiết cho các câu hỏi vào đây..."
               editorRef={answersEditorRef}
               minHeight={160}
+              stripBullets
+              compactSpacing
             />
 
             <div className="flex items-center justify-between pt-1">
