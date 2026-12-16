@@ -42,6 +42,7 @@ type ParsedQuestion = {
   options: string[] | null
   accepted_answers: string[]
   explanation: string | null
+  expected_count?: number
 }
 
 type ParsedGroup = {
@@ -51,6 +52,33 @@ type ParsedGroup = {
   shared_content: string | null
   shared_options: string[] | null
   questions: ParsedQuestion[]
+}
+
+function getQuestionSpan(group: ParsedGroup, q: ParsedQuestion): number {
+  if (group.input_type !== 'check_box') return 1
+  if (Array.isArray(q.accepted_answers) && q.accepted_answers.length > 1) {
+    return q.accepted_answers.length
+  }
+  if (typeof q.expected_count === 'number' && q.expected_count > 1) {
+    return q.expected_count
+  }
+  if (group.questions.length === 1) {
+    const instr = group.instruction ?? ''
+    const rangeMatch = instr.match(/questions?\s+(\d{1,2})\s*(?:[–\-&,]|\band\b)\s*(\d{1,2})/i)
+    if (rangeMatch) {
+      const start = Number(rangeMatch[1])
+      const end = Number(rangeMatch[2])
+      if (Number.isFinite(start) && Number.isFinite(end) && end >= start && end - start <= 10) {
+        return end - start + 1
+      }
+    }
+    const chooseMatch = instr.match(/choose\s+(two|three|four|five|2|3|4|5)\b/i)
+    if (chooseMatch) {
+      const map: Record<string, number> = { two: 2, three: 3, four: 4, five: 5, '2': 2, '3': 3, '4': 4, '5': 5 }
+      return map[chooseMatch[1].toLowerCase()] ?? 2
+    }
+  }
+  return 1
 }
 
 type ParsedQuestionsResponse = {
@@ -1201,7 +1229,7 @@ export function AIParseTestModal({
             setError(`Lỗi khi lưu danh sách câu hỏi nhóm ${gi + 1}.`)
             return
           }
-          totalInserted += questionRows.length
+          totalInserted += group.questions.reduce((acc, q) => acc + getQuestionSpan(group, q), 0)
         }
       }
 
@@ -1255,14 +1283,14 @@ export function AIParseTestModal({
         '4': 4,
         '5': 5,
       }
-      const expectedCount = chooseMatch ? (wordToNum[chooseMatch[1].toLowerCase()] ?? 2) : 1
+      const fallbackCount = chooseMatch ? (wordToNum[chooseMatch[1].toLowerCase()] ?? 2) : 1
 
       return g.questions.map((q) => ({
         question_number: q.question_number,
         group_index: groupIndex,
         question_category: g.question_category,
         input_type: g.input_type,
-        expected_count: g.input_type === 'check_box' ? expectedCount : 1,
+        expected_count: g.input_type === 'check_box' ? (q.expected_count ?? fallbackCount) : 1,
         question_text: q.question_text,
         options: q.options ?? g.shared_options,
       }))
@@ -1342,7 +1370,29 @@ export function AIParseTestModal({
 
       setMatchedAnswersCount(updatedCount)
       setAnswersDone(true)
-      setNotice(`Hoàn tất! Đã cập nhật đáp án & giải thích cho ${updatedCount}/${existingQuestions.length} câu hỏi.`)
+      const nextGroups = parsedGroups.map((group) => ({
+        ...group,
+        questions: group.questions.map((q) => {
+          const matched = answerMap.get(q.question_number)
+          return matched
+            ? {
+                ...q,
+                accepted_answers: matched.accepted_answers,
+                explanation: matched.explanation,
+              }
+            : q
+        }),
+      }))
+      const finalEffectiveTotal = nextGroups.reduce(
+        (sum, g) => sum + g.questions.reduce((s, q) => s + getQuestionSpan(g, q), 0),
+        0,
+      )
+      await supabase
+        .from('passages')
+        .update({ question_count: finalEffectiveTotal })
+        .eq('id', savedPassageId)
+
+      setNotice(`Hoàn tất! Đã cập nhật đáp án & giải thích cho ${updatedCount}/${existingQuestions.length} mục (${finalEffectiveTotal} câu hỏi).`)
     } catch {
       setError('Lỗi kết nối tới server khi phân tích đáp án.')
     } finally {
@@ -1361,7 +1411,7 @@ export function AIParseTestModal({
 
   if (!open) return null
 
-  const totalExtractedQuestions = parsedGroups.reduce((sum, g) => sum + g.questions.length, 0)
+  const totalExtractedQuestions = parsedGroups.reduce((sum, g) => sum + g.questions.reduce((s, q) => s + getQuestionSpan(g, q), 0), 0)
   const reachedMaxTopics = selectedTopics.length >= MAX_PASSAGE_TOPICS
 
   return (
@@ -1742,6 +1792,7 @@ export function AIParseTestModal({
               <div className="space-y-3">
                 {parsedGroups.map((group, gi) => {
                   const firstQuestionNum = group.questions[0]?.question_number
+                  const groupEffectiveCount = group.questions.reduce((s, q) => s + getQuestionSpan(group, q), 0)
                   return (
                     <div key={gi} className="rounded-lg border border-slate-200 bg-white p-3">
                       <div className="mb-1.5 flex items-center justify-between">
@@ -1749,17 +1800,20 @@ export function AIParseTestModal({
                           {group.question_category}
                         </span>
                         <span className="text-xs text-slate-500">
-                          {group.input_type} · {group.questions.length} câu
+                          {group.input_type} · {groupEffectiveCount} câu
                         </span>
                       </div>
                       <ul className="space-y-1.5">
                         {group.questions.map((q, qIdx) => {
                           const isSharedCheckBoxFollower =
                             group.input_type === 'check_box' && !q.question_text && qIdx > 0
+                          const span = getQuestionSpan(group, q)
+                          const badgeLabel =
+                            span > 1 ? `${q.question_number}–${q.question_number + span - 1}` : String(q.question_number)
                           return (
                             <li key={q.question_number} className="flex items-start gap-2 text-xs">
-                              <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-slate-100 font-bold text-slate-700">
-                                {q.question_number}
+                              <span className="flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-slate-100 px-1.5 font-bold text-slate-700">
+                                {badgeLabel}
                               </span>
                               <div className="min-w-0 flex-1">
                                 {q.question_text ? (
