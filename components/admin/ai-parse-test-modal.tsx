@@ -1119,6 +1119,35 @@ export function AIParseTestModal({
     }
   }
 
+  const postParseWithRetry = async (payload: Record<string, unknown>, maxAttempts = 3) => {
+    let lastRes: Response | null = null
+    let lastData: Record<string, unknown> = {}
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      if (attempt > 1) {
+        setNotice(`Máy chủ AI đang bận, tự động thử lại lần ${attempt}/${maxAttempts}...`)
+        await new Promise((r) => setTimeout(r, 900 * attempt))
+      }
+      const res = await fetch('/api/ai-parse-test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      })
+      const data = await res.json().catch(() => ({}))
+      lastRes = res
+      lastData = data
+
+      if (res.ok) {
+        return { res, data }
+      }
+      if (![429, 502, 503, 504].includes(res.status)) {
+        return { res, data }
+      }
+    }
+
+    return { res: lastRes!, data: lastData }
+  }
+
   const handleExtractQuestions = async () => {
     setError(null)
     setNotice(null)
@@ -1140,19 +1169,13 @@ export function AIParseTestModal({
 
     setParsingQuestions(true)
     try {
-      const res = await fetch('/api/ai-parse-test', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          mode: 'questions',
-          questionContent: sanitizeHtml(qHtml),
-          passageTitle,
-          questionTypes: autoDetectTypes ? [] : questionTypes,
-          questionCount,
-        }),
+      const { res, data } = await postParseWithRetry({
+        mode: 'questions',
+        questionContent: sanitizeHtml(qHtml),
+        passageTitle,
+        questionTypes: autoDetectTypes ? [] : questionTypes,
+        questionCount,
       })
-
-      const data = await res.json()
       if (!res.ok) {
         setError(data.error || 'Không thể phân tích câu hỏi.')
         return
@@ -1298,17 +1321,11 @@ export function AIParseTestModal({
 
     setParsingAnswers(true)
     try {
-      const res = await fetch('/api/ai-parse-test', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          mode: 'answers',
-          answerContent: sanitizeHtml(aHtml),
-          existingQuestions,
-        }),
+      const { res, data } = await postParseWithRetry({
+        mode: 'answers',
+        answerContent: sanitizeHtml(aHtml),
+        existingQuestions,
       })
-
-      const data = await res.json()
       if (!res.ok) {
         setError(data.error || 'Không thể phân tích đáp án & giải thích.')
         return
