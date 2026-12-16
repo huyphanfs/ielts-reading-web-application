@@ -1243,7 +1243,7 @@ export function AIParseTestModal({
       return
     }
 
-    const existingQuestions = parsedGroups.flatMap((g) => {
+    const existingQuestions = parsedGroups.flatMap((g, groupIndex) => {
       const chooseMatch = (g.instruction ?? '').match(/choose\s+(two|three|four|five|2|3|4|5)\b/i)
       const wordToNum: Record<string, number> = {
         two: 2,
@@ -1259,6 +1259,7 @@ export function AIParseTestModal({
 
       return g.questions.map((q) => ({
         question_number: q.question_number,
+        group_index: groupIndex,
         question_category: g.question_category,
         input_type: g.input_type,
         expected_count: g.input_type === 'check_box' ? expectedCount : 1,
@@ -1739,47 +1740,58 @@ export function AIParseTestModal({
                 Xem trước câu hỏi &amp; đáp án đã lưu ({totalExtractedQuestions} câu)
               </h4>
               <div className="space-y-3">
-                {parsedGroups.map((group, gi) => (
-                  <div key={gi} className="rounded-lg border border-slate-200 bg-white p-3">
-                    <div className="mb-1.5 flex items-center justify-between">
-                      <span className="rounded bg-sky-50 px-2 py-0.5 text-[11px] font-bold text-sky-700">
-                        {group.question_category}
-                      </span>
-                      <span className="text-xs text-slate-500">
-                        {group.input_type} · {group.questions.length} câu
-                      </span>
+                {parsedGroups.map((group, gi) => {
+                  const firstQuestionNum = group.questions[0]?.question_number
+                  return (
+                    <div key={gi} className="rounded-lg border border-slate-200 bg-white p-3">
+                      <div className="mb-1.5 flex items-center justify-between">
+                        <span className="rounded bg-sky-50 px-2 py-0.5 text-[11px] font-bold text-sky-700">
+                          {group.question_category}
+                        </span>
+                        <span className="text-xs text-slate-500">
+                          {group.input_type} · {group.questions.length} câu
+                        </span>
+                      </div>
+                      <ul className="space-y-1.5">
+                        {group.questions.map((q, qIdx) => {
+                          const isSharedCheckBoxFollower =
+                            group.input_type === 'check_box' && !q.question_text && qIdx > 0
+                          return (
+                            <li key={q.question_number} className="flex items-start gap-2 text-xs">
+                              <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-slate-100 font-bold text-slate-700">
+                                {q.question_number}
+                              </span>
+                              <div className="min-w-0 flex-1">
+                                {q.question_text ? (
+                                  <div
+                                    className="question-rich-content text-slate-800"
+                                    dangerouslySetInnerHTML={{ __html: sanitizeHtml(q.question_text) }}
+                                  />
+                                ) : isSharedCheckBoxFollower ? (
+                                  <p className="italic text-slate-500">
+                                    (Dùng chung đề bài &amp; danh sách lựa chọn với Câu {firstQuestionNum})
+                                  </p>
+                                ) : null}
+                                <p className="font-semibold text-emerald-700">
+                                  Đáp án:{' '}
+                                  {q.accepted_answers.length
+                                    ? q.accepted_answers.join(' / ')
+                                    : '(Chưa có — nhập ở Phần 3)'}
+                                </p>
+                                {q.explanation && (
+                                  <div
+                                    className="rich-content mt-0.5 text-slate-600"
+                                    dangerouslySetInnerHTML={{ __html: sanitizeHtml(q.explanation) }}
+                                  />
+                                )}
+                              </div>
+                            </li>
+                          )
+                        })}
+                      </ul>
                     </div>
-                    <ul className="space-y-1.5">
-                      {group.questions.map((q) => (
-                        <li key={q.question_number} className="flex items-start gap-2 text-xs">
-                          <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-slate-100 font-bold text-slate-700">
-                            {q.question_number}
-                          </span>
-                          <div className="min-w-0 flex-1">
-                            {q.question_text && (
-                              <div
-                                className="question-rich-content text-slate-800"
-                                dangerouslySetInnerHTML={{ __html: sanitizeHtml(q.question_text) }}
-                              />
-                            )}
-                            <p className="font-semibold text-emerald-700">
-                              Đáp án:{' '}
-                              {q.accepted_answers.length
-                                ? q.accepted_answers.join(' / ')
-                                : '(Chưa có — nhập ở Phần 3)'}
-                            </p>
-                            {q.explanation && (
-                              <div
-                                className="rich-content mt-0.5 text-slate-600"
-                                dangerouslySetInnerHTML={{ __html: sanitizeHtml(q.explanation) }}
-                              />
-                            )}
-                          </div>
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                ))}
+                  )
+                })}
               </div>
             </section>
           )}
