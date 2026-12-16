@@ -41,13 +41,12 @@ export async function callGeminiJson(
   }
 
   const configuredModel = process.env.GEMINI_MODEL?.trim()
-  // Ưu tiên gemini-2.5-flash qua tất cả các key trước để đảm bảo bóc tách chuẩn,
-  // nếu tất cả key đều hết lượt mới chuyển sang flash-lite và 3-flash-preview.
+  // Ưu tiên gemini-2.5-flash-lite để phản hồi JSON nhanh nhất (1.5-3s), fallback sang 2.5-flash
   const defaultOrder = options.preferredModels?.length
     ? options.preferredModels
     : [
-        'gemini-2.5-flash',
         'gemini-2.5-flash-lite',
+        'gemini-2.5-flash',
         'gemini-3-flash-preview',
       ]
   const models =
@@ -93,7 +92,7 @@ export async function callGeminiJson(
             'x-goog-api-key': apiKey,
           },
           body: JSON.stringify(payload),
-          signal: AbortSignal.timeout(options.timeoutMs ?? 25000),
+          signal: AbortSignal.timeout(options.timeoutMs ?? 15000),
         })
 
         if (response.ok) {
@@ -109,7 +108,7 @@ export async function callGeminiJson(
             return { ok: false, status: lastStatus, errorText: lastErrorText }
           }
           if (response.status !== 429) {
-            await sleep(300)
+            await sleep(150)
           }
         }
       } catch (err) {
