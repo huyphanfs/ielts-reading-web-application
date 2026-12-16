@@ -620,6 +620,7 @@ export async function POST(request: NextRequest) {
               options?: string[] | null
               accepted_answers?: string[]
               explanation?: string | null
+              expected_count?: number
             }>
           }>
         },
@@ -663,7 +664,12 @@ export async function POST(request: NextRequest) {
                 return !text || text === firstText
               })
 
-            if (isSingleSharedPrompt) {
+            const endNum = first.question_number + expectedSpan - 1
+            if (expectedSpan > 1 && !/questions?\s+\d+/i.test(instr)) {
+              group.instruction = `<p><strong>Questions ${first.question_number}–${endNum}</strong></p>${instr}`
+            }
+
+            if (isSingleSharedPrompt || group.questions.length === 1) {
               group.shared_options = unifiedOptions
               group.questions = [
                 {
@@ -672,6 +678,7 @@ export async function POST(request: NextRequest) {
                   options: unifiedOptions,
                   accepted_answers: Array.isArray(first.accepted_answers) ? first.accepted_answers : [],
                   explanation: first.explanation ?? null,
+                  ...(expectedSpan > 1 ? { expected_count: expectedSpan } : {}),
                 },
               ]
             } else {
