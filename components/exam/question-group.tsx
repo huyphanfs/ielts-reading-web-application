@@ -105,6 +105,26 @@ function normalizeOptionLabel(
   return { prefix: '', rest: unwrapped, isRoman: false, hasHtml: false }
 }
 
+function areOptionsAlreadyInText(
+  containerHtml: string | null | undefined,
+  options: string[],
+  preferRoman = false,
+): boolean {
+  if (!containerHtml || options.length === 0) return false
+  const plainContainer = stripHtml(containerHtml).toLowerCase()
+  if (!plainContainer) return false
+
+  let matchedCount = 0
+  for (const opt of options) {
+    const { rest } = normalizeOptionLabel(opt, preferRoman)
+    const cleanRest = stripHtml(rest || opt).toLowerCase()
+    if (cleanRest.length >= 3 && plainContainer.includes(cleanRest)) {
+      matchedCount++
+    }
+  }
+  return matchedCount >= Math.min(2, options.length)
+}
+
 function OptionLabelText({ label, preferRoman = false }: { label: string; preferRoman?: boolean }) {
   const { prefix, rest, hasHtml } = normalizeOptionLabel(label, preferRoman)
   if (hasHtml) {
@@ -444,8 +464,12 @@ export function QuestionGroupCard({
   const mc = isMultipleChoice(group.question_category)
   const isTextInput = group.input_type === 'text_box' || matching
   const hasInlineAnswers = isTextInput && hasMatchingInlinePlaceholder(group.shared_content, group.questions)
-  const hideSharedOptions = matchingInfo
-  const sharedOptionList = !hideSharedOptions && (matching || isTextInput) ? getSharedOptionList(group) : []
+  const rawSharedOptionList = (matching || isTextInput) ? getSharedOptionList(group) : []
+  const duplicatedInInstructionOrContent =
+    areOptionsAlreadyInText(group.instruction, rawSharedOptionList, matchingHeadings) ||
+    areOptionsAlreadyInText(group.shared_content, rawSharedOptionList, matchingHeadings)
+  const hideSharedOptions = matchingInfo || duplicatedInInstructionOrContent
+  const sharedOptionList = hideSharedOptions ? [] : rawSharedOptionList
   const isStyledOptionList = matchingHeadings || matchingFeatures || mc
   const totalQuestionsCount = group.questions.reduce(
     (sum, q) =>
