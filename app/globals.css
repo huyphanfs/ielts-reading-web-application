@@ -90,6 +90,14 @@ button, input, select, textarea { font: inherit; }
 .rich-content { color: #334155; line-height: 1.85; overflow-wrap: anywhere; word-break: break-word; }
 .rich-content h1, .rich-content h2, .rich-content h3 { color: #0f172a; line-height: 1.3; font-weight: 700; margin: 1.25rem 0 0.65rem; }
 .rich-content p { margin: 0.6rem 0; }
+
+.rich-content-compact { color: #334155; line-height: 1.55; overflow-wrap: anywhere; word-break: break-word; }
+.rich-content-compact p { margin: 0.15rem 0; line-height: 1.55; }
+.rich-content-compact p:first-child { margin-top: 0; }
+.rich-content-compact p:last-child { margin-bottom: 0; }
+.rich-content-compact ul, .rich-content-compact ol { list-style: none; padding-left: 0; margin: 0.15rem 0; }
+.rich-content-compact li { margin: 0.15rem 0; }
+.rich-content-compact img { max-width: 100%; height: auto; border-radius: 0.5rem; margin: 0.35rem 0; }
 .rich-content table { width: 100%; border-collapse: collapse; margin: 1rem 0; font-size: 0.9rem; }
 .rich-content th, .rich-content td { border: 1px solid #e2e8f0; padding: 0.6rem 0.75rem; vertical-align: top; }
 .rich-content th { background: #f8fafc; font-weight: 700; }
