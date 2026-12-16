@@ -132,11 +132,8 @@ export async function callGeminiJson(
 
 export function stripMarkdownFences(text: string): string {
   return text
-    .replace(/^```(?:json)?\s*
-?/i, '')
-    .replace(/
-?```\s*$/i, '')
-    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/```\s*$/i, '');
 }
 
 export function extractJsonObject(text: string): string {
