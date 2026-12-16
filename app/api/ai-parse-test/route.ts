@@ -91,7 +91,7 @@ function compactAnswerTextForAI(html: string): {
 }
 
 /**
- * Tách nhanh đáp án & lời giải cục bộ (0ms) nếu input theo chuẩn danh sách đánh số
+ * Tách nhanh đáp án & lời giải cục bộ (0ms) và giữ nguyên văn toàn bộ nội dung giải thích
  */
 function tryFastLocalAnswerParse(
   richLines: string[],
@@ -108,9 +108,10 @@ function tryFastLocalAnswerParse(
     }
   }
 
+  // Hỗ trợ: "1. TRUE", "1) FALSE", "1: NOT GIVEN", "1 - A", "1	TRUE", "1 TRUE", "Question 1: ...", "25-26. B, D", "25 & 26: B, D"
   const headerRegex =
-    /^(?:Questions?\s+)?(\d{1,2})(?:\s*[–\-&,]\s*(\d{1,2}))?\s*[.):\-–]\s*(.+)$/i
-  const groupBannerRegex = /^(?:Part\s*\d+|Questions?\s+\d+\s*[–\-]\s*\d+\s*:)/i
+    /^(?:Questions?\s+|Câu\s+)?(\d{1,2})(?:\s*(?:[–\-&,]|\band\b)\s*(\d{1,2}))?(?:\s*[.):\-–]\s*|\s+)(.+)$/i
+  const groupBannerRegex = /^(?:Part\s*\d+|Questions?\s+\d+\s*[–\-]\s*\d+\s*:|Section\s*\d+|Passage\s*\d+)/i
 
   const rawAnswerMap = new Map<number, string[]>()
   const expBuckets = new Map<number, string[]>()
@@ -120,7 +121,7 @@ function tryFastLocalAnswerParse(
     const plainLine = rawLine.replace(/<[^>]+>/g, '').trim()
     if (!plainLine) continue
 
-    if (groupBannerRegex.test(plainLine) && !/^\d{1,2}\s*[.):\-]/.test(plainLine)) {
+    if (groupBannerRegex.test(plainLine) && !/^(?:Câu\s+)?\d{1,2}(?:\s*[–\-&,]\s*\d{1,2})?(?:\s*[.):\-–]|\s+)/i.test(plainLine)) {
       activeQ = null
       continue
     }
@@ -133,19 +134,19 @@ function tryFastLocalAnswerParse(
         activeQ = startNum
         if (!expBuckets.has(activeQ)) expBuckets.set(activeQ, [])
 
-        // Tách phần đáp án trước dấu giải thích (–, -, :, (, Giải thích, Vị trí...)
+        // Tách phần đáp án trước dấu giải thích (–, —, -, :, (, Giải thích, Vị trí...)
         const tail = match[3].trim()
-        const splitExp = tail.match(/^(.+?)(?:\s+(?:[–—]|\-\s|\(|Giải thích|Vị trí|Phân tích|Dẫn chứng)\s*(.*))$/i)
+        const splitExp = tail.match(/^(.+?)(?:\s*(?:[–—]|\s\-\s|\(|Giải thích|Vị trí|Phân tích|Dẫn chứng)\s*(.*))$/i)
         const answerPart = (splitExp ? splitExp[1] : tail).trim()
         const inlineExp = splitExp && splitExp[2] ? splitExp[2].replace(/\)$/, '').trim() : ''
 
-        // Nếu là dải câu như "25-26. B, D" hoặc "25 & 26: B, D"
+        // Tách các đáp án thay thế (A / B, colour OR color) hoặc nhiều đáp án (B, D)
         const tokens = answerPart
           .split(/\s*(?:\/|\bOR\b|,|&|\band\b)\s*/i)
           .map((t) => t.replace(/^[.(]+|[.)]+$/g, '').trim())
           .filter(Boolean)
 
-        if (tokens.length > 0 && tokens.every((t) => t.length <= 45)) {
+        if (tokens.length > 0 && tokens.every((t) => t.length <= 50)) {
           if (endNum && endNum > startNum && tokens.length === endNum - startNum + 1) {
             tokens.forEach((tok, idx) => {
               rawAnswerMap.set(startNum + idx, [tok])
@@ -155,7 +156,7 @@ function tryFastLocalAnswerParse(
           }
         }
 
-        if (inlineExp.length > 6) {
+        if (inlineExp.length > 0) {
           expBuckets.get(activeQ)!.push(inlineExp)
         }
         continue
@@ -467,8 +468,9 @@ export async function POST(request: NextRequest) {
       const aiRes = await callGeminiJson(apiKeys, userPrompt, {
         systemInstruction: FAST_ANSWERS_SYSTEM_PROMPT,
         temperature: 0,
-        maxOutputTokens: 2048,
-        timeoutMs: 20000,
+        maxOutputTokens: 1536,
+        timeoutMs: 15000,
+        preferredModels: ['gemini-2.5-flash-lite', 'gemini-2.5-flash', 'gemini-3-flash-preview'],
       })
 
       if (!aiRes.ok) {
