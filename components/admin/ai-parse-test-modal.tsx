@@ -1206,14 +1206,29 @@ export function AIParseTestModal({
       return
     }
 
-    const existingQuestions = parsedGroups.flatMap((g) =>
-      g.questions.map((q) => ({
+    const existingQuestions = parsedGroups.flatMap((g) => {
+      const chooseMatch = (g.instruction ?? '').match(/choose\s+(two|three|four|five|2|3|4|5)\b/i)
+      const wordToNum: Record<string, number> = {
+        two: 2,
+        three: 3,
+        four: 4,
+        five: 5,
+        '2': 2,
+        '3': 3,
+        '4': 4,
+        '5': 5,
+      }
+      const expectedCount = chooseMatch ? (wordToNum[chooseMatch[1].toLowerCase()] ?? 2) : 1
+
+      return g.questions.map((q) => ({
         question_number: q.question_number,
         question_category: g.question_category,
+        input_type: g.input_type,
+        expected_count: g.input_type === 'check_box' ? expectedCount : 1,
         question_text: q.question_text,
         options: q.options ?? g.shared_options,
-      })),
-    )
+      }))
+    })
 
     setParsingAnswers(true)
     try {
@@ -1240,32 +1255,36 @@ export function AIParseTestModal({
         return
       }
 
-      let updatedCount = 0
       const answerMap = new Map<number, { accepted_answers: string[]; explanation: string | null }>()
 
-      for (const item of answerItems) {
-        const cleanAnswers = Array.isArray(item.accepted_answers)
-          ? item.accepted_answers.map((a) => String(a).trim()).filter(Boolean)
-          : []
-        const cleanExplanation = item.explanation ? sanitizeHtml(item.explanation) : null
+      const updateResults = await Promise.all(
+        answerItems.map(async (item) => {
+          const cleanAnswers = Array.isArray(item.accepted_answers)
+            ? item.accepted_answers.map((a) => String(a).trim()).filter(Boolean)
+            : []
+          const cleanExplanation = item.explanation ? sanitizeHtml(item.explanation) : null
 
-        const { error: updateErr } = await supabase
-          .from('questions')
-          .update({
-            accepted_answers: cleanAnswers,
-            explanation: cleanExplanation,
-          })
-          .eq('passage_id', savedPassageId)
-          .eq('question_number', item.question_number)
+          const { error: updateErr } = await supabase
+            .from('questions')
+            .update({
+              accepted_answers: cleanAnswers,
+              explanation: cleanExplanation,
+            })
+            .eq('passage_id', savedPassageId)
+            .eq('question_number', item.question_number)
 
-        if (!updateErr) {
-          updatedCount += 1
-          answerMap.set(item.question_number, {
-            accepted_answers: cleanAnswers,
-            explanation: cleanExplanation,
-          })
-        }
-      }
+          if (!updateErr) {
+            answerMap.set(item.question_number, {
+              accepted_answers: cleanAnswers,
+              explanation: cleanExplanation,
+            })
+            return true
+          }
+          return false
+        }),
+      )
+
+      const updatedCount = updateResults.filter(Boolean).length
 
       setParsedGroups((prev) =>
         prev.map((group) => ({
