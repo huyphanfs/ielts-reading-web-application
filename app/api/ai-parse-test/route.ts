@@ -371,7 +371,7 @@ export async function POST(request: NextRequest) {
         }
 
         // Gộp đáp án & giải thích cho từng câu (đặc biệt xử lý dải câu check_box như 25-26)
-        const finalAnswers = normalizedQuestions.map((q) => {
+        const finalAnswers = normalizedQuestions.map((q: { n: number; t: string; range?: string; count?: number }) => {
           const span = q.count && q.count > 1 ? q.count : 1
           const mergedAnswers: string[] = []
           const mergedExplanations: string[] = []
