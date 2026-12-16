@@ -13,6 +13,30 @@ function stripHtml(value: string): string {
   return value.replace(/<[^>]*>/g, ' ').replace(/&nbsp;/gi, ' ').replace(/\s+/g, ' ').trim()
 }
 
+function formatInstructionHtml(rawInstruction: string | null | undefined): string {
+  const safe = sanitizeHtml(rawInstruction)
+  if (!safe) return ''
+
+  // Ngắt xuống dòng trước TRUE / FALSE / NOT GIVEN / YES / NO nếu đang viết liền nhau và in đậm nhãn
+  const tokens = safe.split(/(<[^>]+>)/g)
+  return tokens
+    .map((token) => {
+      if (token.startsWith('<')) return token
+      return token
+        .replace(
+          /\b(write)\s+(TRUE|YES)\s+(if\b)/gi,
+          (_, writeWord: string, label: string, ifWord: string) =>
+            `${writeWord}<br /><strong class="font-bold text-slate-900">${label.toUpperCase()}</strong> ${ifWord}`,
+        )
+        .replace(
+          /\s+(FALSE|NO|NOT GIVEN)\s+(if\b)/gi,
+          (_, label: string, ifWord: string) =>
+            `<br /><strong class="font-bold text-slate-900">${label.toUpperCase()}</strong> ${ifWord}`,
+        )
+    })
+    .join('')
+}
+
 function isMatchingCategory(category?: string | null) {
   return (category ?? '').toLowerCase().includes('matching')
 }
@@ -476,6 +500,7 @@ export function QuestionGroupCard({
       sum + (group.input_type === 'check_box' && Array.isArray(q.accepted_answers) && q.accepted_answers.length > 1 ? q.accepted_answers.length : 1),
     0,
   )
+  const formattedInstruction = useMemo(() => formatInstructionHtml(group.instruction), [group.instruction])
 
   return (
     <section className="w-full rounded-xl border border-slate-200 bg-white shadow-sm" aria-labelledby={`group-${group.id}`}>
@@ -486,11 +511,11 @@ export function QuestionGroupCard({
             {totalQuestionsCount} {totalQuestionsCount === 1 ? 'question' : 'questions'}
           </span>
         </div>
-        {group.instruction && (
+        {formattedInstruction && (
           <div
             id={`group-${group.id}`}
             className={`question-rich-content mt-2 font-medium text-slate-800 ${mc ? 'text-[16px]' : 'text-[15px]'}`}
-            dangerouslySetInnerHTML={{ __html: sanitizeHtml(group.instruction) }}
+            dangerouslySetInnerHTML={{ __html: formattedInstruction }}
           />
         )}
       </div>
