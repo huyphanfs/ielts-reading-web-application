@@ -15,6 +15,7 @@ export type GeminiOptions = {
   tools?: Array<Record<string, unknown>>
   timeoutMs?: number
   preferredModels?: string[]
+  retryRounds?: number
 }
 
 export function getGeminiApiKeys(): string[] {
@@ -41,12 +42,13 @@ export async function callGeminiJson(
   }
 
   const configuredModel = process.env.GEMINI_MODEL?.trim()
-  // Ưu tiên gemini-2.5-flash-lite để phản hồi JSON nhanh nhất (1.5-3s), fallback sang 2.5-flash
   const defaultOrder = options.preferredModels?.length
     ? options.preferredModels
     : [
         'gemini-2.5-flash-lite',
         'gemini-2.5-flash',
+        'gemini-2.0-flash',
+        'gemini-2.0-flash-lite',
         'gemini-3-flash-preview',
       ]
   const models =
@@ -54,66 +56,73 @@ export async function callGeminiJson(
       ? [configuredModel, ...defaultOrder.filter((m) => m !== configuredModel)]
       : defaultOrder
 
+  const retryRounds = options.retryRounds ?? 2
+  const perAttemptTimeout = options.timeoutMs ?? 9000
+
   let lastStatus = 502
   let lastErrorText = ''
 
-  for (const model of models) {
-    for (const apiKey of apiKeys) {
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`
-      const generationConfig: Record<string, unknown> = {
-        responseMimeType: 'application/json',
-        temperature: options.temperature ?? 0.1,
-      }
-      if (options.maxOutputTokens) {
-        generationConfig.maxOutputTokens = options.maxOutputTokens
-      }
-      if (model.startsWith('gemini-2.5')) {
-        generationConfig.thinkingConfig = { thinkingBudget: 0 }
-      }
+  for (let round = 0; round < retryRounds; round++) {
+    if (round > 0) {
+      await sleep(350 * round)
+    }
 
-      const payload: Record<string, unknown> = {
-        contents: [{ role: 'user', parts: [{ text: prompt }] }],
-        generationConfig,
-      }
-      if (options.systemInstruction) {
-        payload.systemInstruction = {
-          parts: [{ text: options.systemInstruction }],
+    for (const model of models) {
+      for (const apiKey of apiKeys) {
+        const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`
+        const generationConfig: Record<string, unknown> = {
+          responseMimeType: 'application/json',
+          temperature: options.temperature ?? 0.1,
         }
-      }
-      if (options.tools) {
-        payload.tools = options.tools
-      }
+        if (options.maxOutputTokens) {
+          generationConfig.maxOutputTokens = options.maxOutputTokens
+        }
+        if (model.startsWith('gemini-2.5')) {
+          generationConfig.thinkingConfig = { thinkingBudget: 0 }
+        }
 
-      try {
-        const response = await fetch(url, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'x-goog-api-key': apiKey,
-          },
-          body: JSON.stringify(payload),
-          signal: AbortSignal.timeout(options.timeoutMs ?? 15000),
-        })
-
-        if (response.ok) {
-          const data = await response.json()
-          const text = data?.candidates?.[0]?.content?.parts?.[0]?.text
-          if (text) return { ok: true, text, modelUsed: model }
-          lastStatus = 502
-          lastErrorText = 'Gemini returned no content.'
-        } else {
-          lastStatus = response.status
-          lastErrorText = await response.text()
-          if (!RETRYABLE_STATUSES.has(response.status)) {
-            return { ok: false, status: lastStatus, errorText: lastErrorText }
-          }
-          if (response.status !== 429) {
-            await sleep(150)
+        const payload: Record<string, unknown> = {
+          contents: [{ role: 'user', parts: [{ text: prompt }] }],
+          generationConfig,
+        }
+        if (options.systemInstruction) {
+          payload.systemInstruction = {
+            parts: [{ text: options.systemInstruction }],
           }
         }
-      } catch (err) {
-        lastStatus = 504
-        lastErrorText = err instanceof Error ? err.message : 'Gemini request timeout'
+        if (options.tools) {
+          payload.tools = options.tools
+        }
+
+        try {
+          const response = await fetch(url, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-goog-api-key': apiKey,
+            },
+            body: JSON.stringify(payload),
+            signal: AbortSignal.timeout(perAttemptTimeout),
+          })
+
+          if (response.ok) {
+            const data = await response.json()
+            const text = data?.candidates?.[0]?.content?.parts?.[0]?.text
+            if (text) return { ok: true, text, modelUsed: model }
+            lastStatus = 502
+            lastErrorText = 'Gemini returned no content.'
+          } else {
+            lastStatus = response.status
+            lastErrorText = await response.text()
+            if (!RETRYABLE_STATUSES.has(response.status)) {
+              return { ok: false, status: lastStatus, errorText: lastErrorText }
+            }
+            // Chuyển ngay sang key/model dự phòng mà không sleep chặn luồng
+          }
+        } catch (err) {
+          lastStatus = 504
+          lastErrorText = err instanceof Error ? err.message : 'Gemini request timeout'
+        }
       }
     }
   }
@@ -123,8 +132,10 @@ export async function callGeminiJson(
 
 export function stripMarkdownFences(text: string): string {
   return text
-    .replace(/^```(?:json)?\s*\n?/i, '')
-    .replace(/\n?```\s*$/i, '')
+    .replace(/^```(?:json)?\s*
+?/i, '')
+    .replace(/
+?```\s*$/i, '')
     .trim()
 }
 
