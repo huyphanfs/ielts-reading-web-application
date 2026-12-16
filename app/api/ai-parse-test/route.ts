@@ -38,51 +38,142 @@ function compactHtmlForAI(html: string): { cleaned: string; images: string[] } {
 }
 
 /**
- * Dọn HTML cho phần Đáp án & Giải thích:
- * Xóa các thẻ bullet/đoạn rỗng gây lỗi dấu chấm (•) nhưng giữ nguyên nội dung, chữ đậm/nghiêng và ảnh.
+ * Rút gọn tối đa HTML phần Đáp án & Giải thích thành văn bản thuần gọn nhẹ
+ * (chỉ giữ lại [[IMG_n]] và <table> nếu có) để tiết kiệm ~50% input token.
  */
-function compactAnswerHtmlForAI(html: string): { cleaned: string; images: string[] } {
+function compactAnswerTextForAI(html: string): {
+  compactText: string
+  richLines: string[]
+  images: string[]
+} {
   const images: string[] = []
-  let cleaned = html.replace(/<img\b[^>]*>/gi, (match) => {
+  const withImgTokens = html.replace(/<img\b[^>]*>/gi, (match) => {
     const idx = images.length
     images.push(match)
     return `[[IMG_${idx}]]`
   })
 
-  cleaned = cleaned
+  // Tạo danh sách các đoạn HTML đã làm sạch nhẹ để ghép lại giải thích gốc (không tốn output token AI)
+  const normalizedBlocks = withImgTokens
     .replace(/<!--[\s\S]*?-->/g, '')
     .replace(/\s+(?:style|class|id|dir|lang|data-[\w-]+)=("[^"]*"|'[^']*')/gi, '')
     .replace(/<\/?(?:span|font)\b[^>]*>/gi, '')
     .replace(/&nbsp;/gi, ' ')
-    // Loại bỏ các thẻ li, p, div rỗng hoặc chỉ chứa dấu chấm bullet thừa
-    .replace(/<(?:li|p|div)\b[^>]*>(?:\s|<br\s*\/?>|[•·▪●])+<\/(?:li|p|div)>/gi, '')
-    .replace(/<li\b[^>]*>\s*<\/li>/gi, '')
-    .replace(/<(?:ul|ol)\b[^>]*>\s*<\/(?:ul|ol)>/gi, '')
-    .replace(/<(?:p|div)\b[^>]*>\s*<\/(?:p|div)>/gi, '')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(?:p|div|li|h[1-6]|blockquote)>/gi, '\n')
+    .replace(/<(?:p|div|li|ul|ol|h[1-6]|blockquote)\b[^>]*>/gi, '')
     .replace(/[ \t]{2,}/g, ' ')
-    .trim()
 
-  return { cleaned, images }
+  const richLines = normalizedBlocks
+    .split('\n')
+    .map((line) => line.replace(/^[•·▪●]\s*/, '').trim())
+    .filter(Boolean)
+
+  // Bản plain text siêu gọn gửi cho Gemini
+  const compactText = richLines
+    .map((line) =>
+      line
+        .replace(/<\/?(?:strong|b|em|i|u|s|sub|sup)\b[^>]*>/gi, '')
+        .replace(/&amp;/gi, '&')
+        .replace(/&lt;/gi, '<')
+        .replace(/&gt;/gi, '>')
+        .replace(/&quot;/gi, '"')
+        .trim(),
+    )
+    .filter(Boolean)
+    .join('\n')
+
+  return { compactText, richLines, images }
 }
 
 /**
- * Hậu xử lý HTML giải thích sau khi AI trả về để đảm bảo trình bày sạch đẹp
+ * Tự động trích xuất & định dạng HTML lời giải gốc theo từng câu từ richLines
+ * Giúp AI không phải xuất lại hàng nghìn token giải thích -> nhanh gấp 5-10 lần.
  */
+function extractLocalExplanationsByQuestion(
+  richLines: string[],
+  questionNumbers: number[],
+): Map<number, string> {
+  const result = new Map<number, string>()
+  if (!richLines.length || !questionNumbers.length) return result
+
+  const sortedNums = [...new Set(questionNumbers)].sort((a, b) => a - b)
+  const qSet = new Set(sortedNums)
+
+  // Nhận diện dòng bắt đầu một câu hỏi: vd "1. TRUE", "25-26. B, D", "27. NO – ...", "Question 14: ..."
+  const headerRegex =
+    /^(?:<strong>)?(?:Questions?\s+)?(\d{1,2})(?:\s*[–\-&,]\s*(\d{1,2}))?\s*[.):\-–]\s*(.*)$/i
+  const groupBannerRegex = /^(?:<strong>)?(?:Part\s*\d+|Questions?\s+\d+\s*[–\-]\s*\d+\s*:)/i
+
+  const buckets = new Map<number, string[]>()
+  let activeQ: number | null = null
+
+  for (const rawLine of richLines) {
+    const plainLine = rawLine.replace(/<[^>]+>/g, '').trim()
+    if (!plainLine) continue
+
+    // Bỏ qua dòng tiêu đề nhóm (vd: "Questions 27–31: Yes / No / Not Given")
+    if (groupBannerRegex.test(plainLine) && !/^\d{1,2}\s*[.):\-]/.test(plainLine)) {
+      activeQ = null
+      continue
+    }
+
+    const match = plainLine.match(headerRegex)
+    if (match) {
+      const startNum = Number(match[1])
+      if (qSet.has(startNum)) {
+        activeQ = startNum
+        if (!buckets.has(activeQ)) buckets.set(activeQ, [])
+
+        // Kiểm tra xem ngay trên dòng tiêu đề có kèm luôn lời giải sau dấu gạch ngang không (vd: "8. FALSE – Đoạn B...")
+        const restAfterDash = match[3]?.match(
+          /^(?:TRUE|FALSE|NOT GIVEN|YES|NO|[A-Z](?:\s*,\s*[A-Z])*|[ivxlcdm]+)\s*[–\-:]\s*(.+)$/i,
+        )
+        if (restAfterDash && restAfterDash[1].trim().length > 8) {
+          buckets.get(activeQ)!.push(restAfterDash[1].trim())
+        }
+        continue
+      }
+    }
+
+    if (activeQ !== null) {
+      buckets.get(activeQ)!.push(rawLine)
+    }
+  }
+
+  for (const [qNum, lines] of buckets.entries()) {
+    if (!lines.length) continue
+    const formatted = lines
+      .map((line) => {
+        // Bôi đậm các nhãn quen thuộc nếu chưa có thẻ strong
+        let formattedLine = line
+        if (!/<strong>/i.test(formattedLine)) {
+          formattedLine = formattedLine.replace(
+            /^((?:Vị trí thông tin|Vị trí dẫn chứng|Giải thích|Phân tích đối chiếu|Phân tích|Paraphrase|Từ khóa|Dẫn chứng)\s*:)/i,
+            '<strong>$1</strong>',
+          )
+        }
+        return `<p>${formattedLine}</p>`
+      })
+      .join('')
+    result.set(qNum, formatted)
+  }
+
+  return result
+}
+
 function cleanExplanationHtml(html: string | null): string | null {
   if (!html || typeof html !== 'string') return null
   const cleaned = html
-    // Xóa thẻ rỗng và bullet thừa
     .replace(/<(?:li|p|div)\b[^>]*>(?:\s|<br\s*\/?>|[•·▪●])+<\/(?:li|p|div)>/gi, '')
     .replace(/<li\b[^>]*>\s*<\/li>/gi, '')
     .replace(/<(?:ul|ol)\b[^>]*>\s*<\/(?:ul|ol)>/gi, '')
     .replace(/<(?:p|div)\b[^>]*>\s*<\/(?:p|div)>/gi, '')
     .replace(/(?:<br\s*\/?>\s*){2,}/gi, '<br>')
-    // Xóa tiêu đề nhóm câu hỏi nếu còn sót ở đầu (vd: "Questions 27–31: Yes / No / Not Given")
     .replace(
       /^(?:<p[^>]*>\s*)?(?:<strong>)?Questions?\s+\d+\s*[–-]\s*\d+[^<\n]*(?:<\/strong>)?\s*(?:<\/p>|<br\s*\/?>|\n)/i,
       '',
     )
-    // Xóa dòng lặp lại số câu & đáp án ở đầu (vd: "27. NO")
     .replace(
       /^(?:<p[^>]*>\s*)?(?:<strong>)?\d+\.\s*(?:TRUE|FALSE|NOT GIVEN|YES|NO|[A-Z]{1,3}|[ivxlcdmIVXLCDM]+|[A-Z0-9\s/-]{1,30})(?:<\/strong>)?\s*(?:<\/p>|<br\s*\/?>|\n)/,
       '',
@@ -121,7 +212,7 @@ Return JSON with this exact schema:
     {
       "instruction": "string - the instruction text for this group (preserve HTML formatting or [[IMG_n]] if present)",
       "question_category": "one of: 'Matching Information to a Paragraph', 'Matching Headings', 'Matching Features', 'True/False/Not Given', 'Yes/No/Not Given', 'Multiple Choice', 'Summary Completion', 'Note Completion', 'Table Completion', 'Short Answer'",
-      "input_type": "one of: 'combo_box' (single answer), 'check_box' (multiple answers like 'Choose TWO'), 'text_box' (fill in blank)",
+      "input_type": "one of: 'combo_box' (single answer), 'check_box' (multiple answers like 'Choose TWO' or 'Choose THREE'), 'text_box' (fill in blank)",
       "shared_content": "string or null - HTML content with <strong>[number]</strong> placeholders for inline answers (preserve any [[IMG_n]] or <table> tags inside), or null",
       "shared_options": ["A. ...", "B. ..."] or null,
       "questions": [
@@ -141,7 +232,10 @@ Critical rules:
 - You MUST extract every question group present in the input. Never return an empty question_groups array when numbered questions exist.
 - Preserve all [[IMG_n]] tokens exactly where they belong.
 - Support en-dash (–) and hyphen (-) in question ranges: "Questions 33–36", "Questions 37-40".
-- For "Choose TWO letters" covering e.g. Questions 11–12, create ONE question with question_number: 11 and input_type: "check_box".
+- MULTI-ANSWER MULTIPLE CHOICE ("Choose TWO letters", "Choose THREE letters", "Choose FOUR", etc.):
+  - Set question_category: "Multiple Choice" and input_type: "check_box".
+  - Create ONE single question object in "questions" using the STARTING question_number of the range (e.g., for "Questions 25–26" or "Questions 25 and 26", create ONE question with question_number: 25; for "Questions 11–13", create ONE question with question_number: 11).
+  - Put ALL options (e.g. A through E, or A through G) into that question's "options" array (or "shared_options"). Do NOT split into separate questions 25 and 26.
 - For Summary/Note/Table/Diagram Completion (with or without a word/option box), use shared_content with <strong>[number]</strong> placeholders and input_type "text_box" (if there is an option box like A-I, put those options in shared_options).
 - For Matching Headings/Features/Information, use input_type "combo_box" with shared_options listing all options (e.g. ["A. ...", "B. ..."]).
 - For Matching Information to a Paragraph, set shared_options to null.
@@ -151,31 +245,26 @@ Critical rules:
 - Leave accepted_answers as [] and explanation as null unless an Answer Key section is explicitly included.
 - Output ONLY valid JSON, no markdown.`
 
-const ANSWERS_SYSTEM_PROMPT = `You are an expert IELTS Reading answer key & explanation parser. Match each answer and its FULL detailed explanation to its exact question_number, formatted cleanly in HTML.
+// Prompt tối giản token: AI chỉ trích xuất đáp án gọn nhẹ, chỉ viết giải thích ngắn nếu input hoàn toàn không có lời giải
+const FAST_ANSWERS_SYSTEM_PROMPT = `Extract IELTS Reading answer keys accurately and concisely as JSON.
 
-Return JSON with this exact schema:
+Schema:
 {
   "answers": [
     {
-      "question_number": number,
-      "accepted_answers": ["TRUE"],
-      "explanation": "string or null - clean semantic HTML preserving 100% of the user's explanation text"
+      "n": number,
+      "a": ["TRUE"],
+      "e": "optional short explanation ONLY if input has NO explanation at all, otherwise empty string"
     }
   ]
 }
 
-Critical rules:
-- Match every question_number provided in the existing questions list.
-- KEEP 100% OF THE USER'S EXPLANATION CONTENT VERBATIM: Never summarize, shorten, paraphrase, or omit any sentence, quote, paragraph reference, or analysis.
-- CLEAN FORMATTING:
-  - Do NOT include group headers (e.g., "Questions 27–31: Yes / No / Not Given") or repeat the question number/answer header (e.g., "27. NO") inside the explanation field.
-  - Format each section as clean paragraphs using <p>...</p>, bolding labels like <p><strong>Vị trí dẫn chứng:</strong> ...</p> and <p><strong>Phân tích đối chiếu:</strong> ...</p>, and italicizing English quotes with <em>"..."</em>.
-  - Remove all stray or empty bullet points (<ul>, <li>•</li>). Only use <ul><li>...</li></ul> if there is a genuine multi-item list.
-  - Preserve all [[IMG_n]] placeholders exactly in place.
-- ONLY write a brief explanation yourself if the input contains bare answer keys with no explanation provided.
-- Split alternative answers separated by "/" or "OR" into the accepted_answers array.
-- For "Choose TWO/THREE letters" (e.g. "11-12: B, D"), map ["B", "D"] to the starting question_number (11).
-- Output ONLY valid JSON, no markdown.`
+Rules:
+- Match every question in EXISTING QUESTIONS.
+- For check_box questions (e.g., n=25 covering 25-26 or 25-27): put ALL required option letters into "a" under the starting question number n (e.g., {"n": 25, "a": ["B", "E"], "e": ""}), even if the input lists them on separate lines like "25. B" and "26. E".
+- Split alternative answers separated by "/" or "OR" into "a" (e.g. ["colour", "color"]).
+- If the input already contains explanations, set "e": "" (do NOT repeat or rewrite the explanation).
+- Output ONLY compact valid JSON.`
 
 export async function OPTIONS() {
   return new NextResponse(null, { status: 200, headers: corsHeaders })
@@ -198,24 +287,56 @@ export async function POST(request: NextRequest) {
       const rawAnswerContent = typeof body?.answerContent === 'string' ? body.answerContent.trim() : ''
       const existingQuestions = Array.isArray(body?.existingQuestions) ? body.existingQuestions : []
 
-      if (rawAnswerContent.length < 5) {
+      if (rawAnswerContent.length < 2) {
         return NextResponse.json(
           { error: 'Vui lòng nhập nội dung đáp án & giải thích.' },
           { status: 400, headers: corsHeaders },
         )
       }
 
-      const { cleaned: answerContent, images } = compactAnswerHtmlForAI(rawAnswerContent)
-      const compactQuestions = existingQuestions.map((q: Record<string, unknown>) => ({
-        n: q.question_number,
-        type: q.input_type,
-      }))
+      const { compactText, richLines, images } = compactAnswerTextForAI(rawAnswerContent)
 
-      const userPrompt = `EXISTING QUESTIONS:\n${JSON.stringify(compactQuestions)}\n\nANSWER KEY & FULL EXPLANATIONS (KEEP COMPLETE CONTENT, CLEAN HTML FORMAT):\n${answerContent}`
+      // Chuẩn hóa danh sách câu hỏi gửi cho AI (siêu gọn, chỉ gửi số câu, loại input và dải câu nếu là check_box)
+      const normalizedQuestions = existingQuestions.map((q: Record<string, unknown>, idx: number) => {
+        const num = Number(q.question_number)
+        const inputType = String(q.input_type ?? q.type ?? 'combo_box')
+        const nextNum =
+          idx + 1 < existingQuestions.length
+            ? Number((existingQuestions[idx + 1] as Record<string, unknown>).question_number)
+            : null
+        const span =
+          inputType === 'check_box' && nextNum && nextNum > num + 1
+            ? nextNum - num
+            : inputType === 'check_box'
+              ? Number(q.expected_count ?? 2)
+              : 1
+
+        return {
+          n: num,
+          t: inputType,
+          ...(span > 1 ? { range: `${num}-${num + span - 1}`, count: span } : {}),
+        }
+      })
+
+      // Tách trước lời giải gốc từ HTML của người dùng (0ms, 0 token)
+      const allRelevantNums = new Set<number>()
+      for (const q of normalizedQuestions) {
+        allRelevantNums.add(q.n)
+        if (q.count && q.count > 1) {
+          for (let offset = 1; offset < q.count; offset++) {
+            allRelevantNums.add(q.n + offset)
+          }
+        }
+      }
+      const localExplanations = extractLocalExplanationsByQuestion(richLines, Array.from(allRelevantNums))
+
+      const userPrompt = `QUESTIONS:${JSON.stringify(normalizedQuestions)}\n\nANSWER KEY INPUT:\n${compactText}`
 
       const aiRes = await callGeminiJson(apiKeys, userPrompt, {
-        systemInstruction: ANSWERS_SYSTEM_PROMPT,
-        timeoutMs: 45000,
+        systemInstruction: FAST_ANSWERS_SYSTEM_PROMPT,
+        temperature: 0,
+        maxOutputTokens: 2048,
+        timeoutMs: 25000,
       })
 
       if (!aiRes.ok) {
@@ -226,25 +347,62 @@ export async function POST(request: NextRequest) {
       }
 
       try {
-        const parsed = restoreImagesInObject(
-          JSON.parse(extractJsonObject(aiRes.text)) as {
-            answers?: Array<{
-              question_number: number
-              accepted_answers: string[]
-              explanation: string | null
-            }>
-          },
-          images,
-        )
-
-        if (Array.isArray(parsed.answers)) {
-          parsed.answers = parsed.answers.map((item) => ({
-            ...item,
-            explanation: cleanExplanationHtml(item.explanation),
-          }))
+        const rawParsed = JSON.parse(extractJsonObject(aiRes.text)) as {
+          answers?: Array<{
+            n?: number
+            question_number?: number
+            a?: string[]
+            accepted_answers?: string[]
+            e?: string | null
+            explanation?: string | null
+          }>
         }
 
-        return NextResponse.json({ result: parsed }, { headers: corsHeaders })
+        const aiItems = Array.isArray(rawParsed.answers) ? rawParsed.answers : []
+        const aiMap = new Map<number, { answers: string[]; shortExp: string }>()
+        for (const item of aiItems) {
+          const qNum = Number(item.n ?? item.question_number)
+          if (!Number.isFinite(qNum)) continue
+          const ansList = Array.isArray(item.a ?? item.accepted_answers)
+            ? (item.a ?? item.accepted_answers)!.map((x) => String(x).trim()).filter(Boolean)
+            : []
+          const shortExp = typeof (item.e ?? item.explanation) === 'string' ? (item.e ?? item.explanation)!.trim() : ''
+          aiMap.set(qNum, { answers: ansList, shortExp })
+        }
+
+        // Gộp đáp án & giải thích cho từng câu (đặc biệt xử lý dải câu check_box như 25-26)
+        const finalAnswers = normalizedQuestions.map((q) => {
+          const span = q.count && q.count > 1 ? q.count : 1
+          const mergedAnswers: string[] = []
+          const mergedExplanations: string[] = []
+
+          for (let offset = 0; offset < span; offset++) {
+            const subNum = q.n + offset
+            const aiEntry = aiMap.get(subNum)
+            if (aiEntry?.answers.length) {
+              for (const ans of aiEntry.answers) {
+                if (!mergedAnswers.includes(ans)) mergedAnswers.push(ans)
+              }
+            }
+
+            const localExp = localExplanations.get(subNum)
+            if (localExp) {
+              mergedExplanations.push(span > 1 ? `<p><strong>Câu ${subNum}:</strong></p>${localExp}` : localExp)
+            } else if (aiEntry?.shortExp) {
+              mergedExplanations.push(`<p>${aiEntry.shortExp}</p>`)
+            }
+          }
+
+          const combinedHtml = mergedExplanations.length ? mergedExplanations.join('') : null
+          return {
+            question_number: q.n,
+            accepted_answers: mergedAnswers,
+            explanation: cleanExplanationHtml(combinedHtml),
+          }
+        })
+
+        const restored = restoreImagesInObject({ answers: finalAnswers }, images)
+        return NextResponse.json({ result: restored }, { headers: corsHeaders })
       } catch {
         return NextResponse.json(
           { error: 'AI trả về JSON không hợp lệ cho phần đáp án. Vui lòng thử lại.' },
@@ -314,9 +472,69 @@ export async function POST(request: NextRequest) {
 
     try {
       const parsed = restoreImagesInObject(
-        JSON.parse(extractJsonObject(aiRes.text)) as Record<string, unknown>,
+        JSON.parse(extractJsonObject(aiRes.text)) as {
+          passageTitle?: string
+          suggested_topics?: string[]
+          duration_minutes?: number
+          question_groups?: Array<{
+            instruction?: string
+            question_category?: string
+            input_type?: string
+            shared_content?: string | null
+            shared_options?: string[] | null
+            questions?: Array<{
+              question_number: number
+              question_text?: string | null
+              options?: string[] | null
+              accepted_answers?: string[]
+              explanation?: string | null
+            }>
+          }>
+        },
         images,
       )
+
+      // Hậu xử lý an toàn: nếu AI lỡ tách "Choose TWO/THREE..." thành 2-3 câu lẻ trong cùng nhóm check_box, tự gộp lại thành 1 câu
+      if (Array.isArray(parsed.question_groups)) {
+        for (const group of parsed.question_groups) {
+          const instr = (group.instruction ?? '').toLowerCase()
+          const chooseMatch = instr.match(/choose\s+(two|three|four|five|2|3|4|5)\b/i)
+          if (chooseMatch && Array.isArray(group.questions) && group.questions.length > 0) {
+            group.input_type = 'check_box'
+            const wordToNum: Record<string, number> = {
+              two: 2,
+              three: 3,
+              four: 4,
+              five: 5,
+              '2': 2,
+              '3': 3,
+              '4': 4,
+              '5': 5,
+            }
+            const expectedSpan = wordToNum[chooseMatch[1].toLowerCase()] ?? 2
+
+            // Nếu AI tách 1 khối Choose TWO/THREE thành nhiều item liên tiếp có cùng options/shared_options
+            if (group.questions.length === expectedSpan) {
+              const first = group.questions[0]
+              const mergedOptions =
+                first.options && first.options.length > 0
+                  ? first.options
+                  : group.shared_options ?? null
+              const mergedAnswers = group.questions.flatMap((q) =>
+                Array.isArray(q.accepted_answers) ? q.accepted_answers : [],
+              )
+              group.questions = [
+                {
+                  ...first,
+                  options: mergedOptions,
+                  accepted_answers: Array.from(new Set(mergedAnswers)),
+                },
+              ]
+            }
+          }
+        }
+      }
+
       if (Array.isArray(parsed.suggested_topics)) {
         parsed.suggested_topics = parsePassageTopics(parsed.suggested_topics.map(String).join(', '))
       }
