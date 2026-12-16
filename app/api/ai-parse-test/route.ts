@@ -399,6 +399,239 @@ Rules:
 - If the input already contains explanations, set "e": "" (do NOT repeat explanations).
 - Output ONLY compact valid JSON.`
 
+
+function tryFastLocalQuestionParse(
+  cleanedContent: string,
+  passageTitle: string,
+): {
+  passageTitle: string
+  suggested_topics: string[]
+  duration_minutes: number
+  question_groups: Array<{
+    instruction: string
+    question_category: string
+    input_type: string
+    shared_content: string | null
+    shared_options: string[] | null
+    questions: Array<{
+      question_number: number
+      question_text: string | null
+      options: string[] | null
+      accepted_answers: string[]
+      explanation: string | null
+      expected_count?: number
+    }>
+  }>
+} | null {
+  // Chỉ chạy fast-path cục bộ khi nội dung thuần cấu trúc chuẩn (không có bảng phức tạp <table>)
+  if (/<table\b/i.test(cleanedContent)) return null
+
+  const lines = cleanedContent
+    .split('\n')
+    .map((l) => l.replace(/<[^>]+>/g, '').trim())
+    .filter(Boolean)
+
+  if (lines.length < 4) return null
+
+  // Tìm các mốc "Questions X-Y" hoặc "Questions X–Y" hoặc "Questions X and Y"
+  const groupHeaderIndices: Array<{ idx: number; start: number; end: number }> = []
+  for (let i = 0; i < lines.length; i++) {
+    const m = lines[i].match(/^Questions?\s+(\d{1,2})\s*(?:[–\-&]|\band\b)\s*(\d{1,2})\b/i)
+    if (m) {
+      const start = Number(m[1])
+      const end = Number(m[2])
+      if (end >= start && end - start <= 20) {
+        groupHeaderIndices.push({ idx: i, start, end })
+      }
+    }
+  }
+
+  if (groupHeaderIndices.length === 0) return null
+
+  const groups: Array<{
+    instruction: string
+    question_category: string
+    input_type: string
+    shared_content: string | null
+    shared_options: string[] | null
+    questions: Array<{
+      question_number: number
+      question_text: string | null
+      options: string[] | null
+      accepted_answers: string[]
+      explanation: string | null
+      expected_count?: number
+    }>
+  }> = []
+
+  for (let g = 0; g < groupHeaderIndices.length; g++) {
+    const { idx, start, end } = groupHeaderIndices[g]
+    const nextIdx = g + 1 < groupHeaderIndices.length ? groupHeaderIndices[g + 1].idx : lines.length
+    const blockLines = lines.slice(idx, nextIdx)
+
+    // Tìm dòng bắt đầu câu hỏi đầu tiên (VD: "14." hoặc "14 " hoặc đoạn có [14] / ____)
+    let firstQLineIdx = -1
+    for (let j = 1; j < blockLines.length; j++) {
+      const qMatch = blockLines[j].match(new RegExp(`^${start}(?:\\s*[.):\\-–]\\s*|\\s+)(.+)$`))
+      if (qMatch) {
+        firstQLineIdx = j
+        break
+      }
+    }
+
+    // Nếu không tìm thấy dạng danh sách đánh số đầu dòng (VD dạng Summary Completion đoạn văn liền), nhường cho AI xử lý
+    if (firstQLineIdx === -1) return null
+
+    const preLines = blockLines.slice(0, firstQLineIdx)
+    const qLines = blockLines.slice(firstQLineIdx)
+    const preText = preLines.join('\n')
+
+    // Phát hiện shared_options (List of Headings i, ii, iii... hoặc List of People/Scientists A, B, C...)
+    const sharedOptions: string[] = []
+    const instructionLines: string[] = []
+    for (const pl of preLines) {
+      if (/^(?:[ivxlcdm]{1,6}|[A-Z])\s*[.):\-–]\s+.+$/i.test(pl) && !/^Questions?\s+\d+/i.test(pl)) {
+        sharedOptions.push(pl)
+      } else {
+        instructionLines.push(pl)
+      }
+    }
+
+    const instrJoined = instructionLines.join(' ')
+    const isTFNG = /TRUE\s*\/\s*FALSE\s*\/\s*NOT\s*GIVEN/i.test(preText)
+    const isYNNG = /YES\s*\/\s*NO\s*\/\s*NOT\s*GIVEN/i.test(preText)
+    const isMatchingHeadings = /list\s+of\s+headings|correct\s+heading/i.test(preText)
+    const isMatchingInfo = /which\s+paragraph\s+contains|which\s+section\s+contains/i.test(preText)
+    const isMatchingFeatures = /list\s+of\s+(?:people|scientists|researchers|authors|theories|countries|dates|events|statements)|match\s+each/i.test(preText)
+    const chooseMatch = instrJoined.match(/choose\s+(two|three|four|five|2|3|4|5)\b/i)
+
+    // Chỉ fast-path các dạng danh sách câu hỏi tiêu chuẩn (Matching, T/F/NG, Y/N/NG, Choose TWO/THREE)
+    if (!isTFNG && !isYNNG && !isMatchingHeadings && !isMatchingInfo && !isMatchingFeatures && !chooseMatch) {
+      return null
+    }
+
+    let question_category = 'Matching Information to a Paragraph'
+    let input_type = 'combo_box'
+
+    if (isTFNG) {
+      question_category = 'True/False/Not Given'
+      input_type = 'combo_box'
+    } else if (isYNNG) {
+      question_category = 'Yes/No/Not Given'
+      input_type = 'combo_box'
+    } else if (isMatchingHeadings) {
+      question_category = 'Matching Headings'
+      input_type = 'combo_box'
+    } else if (isMatchingFeatures) {
+      question_category = 'Matching Features'
+      input_type = 'combo_box'
+    } else if (isMatchingInfo) {
+      question_category = 'Matching Information to a Paragraph'
+      input_type = 'combo_box'
+    } else if (chooseMatch) {
+      question_category = 'Multiple Choice'
+      input_type = 'check_box'
+    }
+
+    const instructionHtml = instructionLines
+      .map((l, i) => (i === 0 ? `<p><strong>${l}</strong></p>` : `<p>${l}</p>`))
+      .join('')
+
+    if (input_type === 'check_box') {
+      const wordToNum: Record<string, number> = { two: 2, three: 3, four: 4, five: 5, '2': 2, '3': 3, '4': 4, '5': 5 }
+      const span = chooseMatch ? (wordToNum[chooseMatch[1].toLowerCase()] ?? 2) : end - start + 1
+      const opts: string[] = []
+      const promptParts: string[] = []
+      for (const ql of qLines) {
+        if (/^[A-H]\s*[.):\-–]\s+.+$/.test(ql)) {
+          opts.push(ql)
+        } else {
+          promptParts.push(ql.replace(new RegExp(`^${start}(?:\\s*[.):\\-–]\\s*|\\s+)`), ''))
+        }
+      }
+      if (opts.length < 3 || end - start + 1 !== span) return null
+      groups.push({
+        instruction: instructionHtml,
+        question_category,
+        input_type: 'check_box',
+        shared_content: null,
+        shared_options: opts,
+        questions: [
+          {
+            question_number: start,
+            question_text: promptParts.join(' ').trim() || null,
+            options: opts,
+            accepted_answers: [],
+            explanation: null,
+            expected_count: span,
+          },
+        ],
+      })
+      continue
+    }
+
+    // Parse từng câu từ start -> end
+    const parsedQs: Array<{
+      question_number: number
+      question_text: string | null
+      options: string[] | null
+      accepted_answers: string[]
+      explanation: string | null
+    }> = []
+
+    let currentNum: number | null = null
+    let currentBuf: string[] = []
+
+    const flushQ = () => {
+      if (currentNum !== null) {
+        parsedQs.push({
+          question_number: currentNum,
+          question_text: currentBuf.join(' ').trim() || null,
+          options: null,
+          accepted_answers: [],
+          explanation: null,
+        })
+      }
+    }
+
+    for (const ql of qLines) {
+      const m = ql.match(/^(\d{1,2})(?:\s*[.):\-–]\s*|\s+)(.+)$/)
+      if (m) {
+        const num = Number(m[1])
+        if (num >= start && num <= end && (currentNum === null || num === currentNum + 1)) {
+          flushQ()
+          currentNum = num
+          currentBuf = [m[2].trim()]
+          continue
+        }
+      }
+      if (currentNum !== null) {
+        currentBuf.push(ql)
+      }
+    }
+    flushQ()
+
+    const expectedTotal = end - start + 1
+    if (parsedQs.length !== expectedTotal) return null
+
+    groups.push({
+      instruction: instructionHtml,
+      question_category,
+      input_type: 'combo_box',
+      shared_content: null,
+      shared_options: sharedOptions.length > 0 ? sharedOptions : null,
+      questions: parsedQs,
+    })
+  }
+
+  return {
+    passageTitle: passageTitle || '',
+    suggested_topics: [],
+    duration_minutes: 20,
+    question_groups: groups,
+  }
+}
+
 export async function OPTIONS() {
   return new NextResponse(null, { status: 200, headers: corsHeaders })
 }
@@ -468,8 +701,9 @@ export async function POST(request: NextRequest) {
         systemInstruction: FAST_ANSWERS_SYSTEM_PROMPT,
         temperature: 0,
         maxOutputTokens: 1536,
-        timeoutMs: 12000,
-        preferredModels: ['gemini-2.5-flash-lite', 'gemini-2.5-flash', 'gemini-3-flash-preview'],
+        timeoutMs: 8500,
+        retryRounds: 2,
+        preferredModels: ['gemini-2.5-flash-lite', 'gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-2.0-flash-lite', 'gemini-3-flash-preview'],
       })
 
       if (!aiRes.ok) {
@@ -566,6 +800,14 @@ export async function POST(request: NextRequest) {
     const questionCount: number = typeof body?.questionCount === 'number' ? body.questionCount : 13
     const passageTitle = typeof body?.passageTitle === 'string' ? body.passageTitle.trim() : ''
 
+    // Fast-path cục bộ 0ms cho các dạng bài IELTS Reading tiêu chuẩn (Matching, T/F/NG, Y/N/NG, Choose TWO)
+    const fastLocalQuestions = tryFastLocalQuestionParse(cleanedContent, passageTitle)
+    if (fastLocalQuestions && fastLocalQuestions.question_groups.length > 0) {
+      const restoredFast = restoreImagesInObject(fastLocalQuestions, images)
+      return NextResponse.json({ result: restoredFast, fastPath: true }, { headers: corsHeaders })
+    }
+
+
     const metaParts: string[] = []
     if (passageTitle) metaParts.push(`Title: "${passageTitle}"`)
     if (questionTypes.length) metaParts.push(`Types: ${questionTypes.join(', ')}`)
@@ -579,8 +821,9 @@ export async function POST(request: NextRequest) {
       systemInstruction: QUESTIONS_SYSTEM_PROMPT,
       temperature: 0,
       maxOutputTokens: 3072,
-      timeoutMs: 15000,
-      preferredModels: ['gemini-2.5-flash-lite', 'gemini-2.5-flash', 'gemini-3-flash-preview'],
+      timeoutMs: 9500,
+      retryRounds: 2,
+      preferredModels: ['gemini-2.5-flash-lite', 'gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-2.0-flash-lite', 'gemini-3-flash-preview'],
     })
 
     if (!aiRes.ok) {
