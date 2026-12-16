@@ -10,14 +10,15 @@ import { Button } from '@/components/ui/button'
 const supabase = createClient()
 
 const fontSizes = [
-  { label: '12 px', value: '1' },
-  { label: '13 px', value: '2' },
-  { label: '14 px', value: '3' },
-  { label: '15 px', value: '4' },
-  { label: '16 px', value: '5' },
-  { label: '18 px', value: '6' },
-  { label: '20 px', value: '7' },
-  { label: '24 px', value: '8' },
+  { label: '12 px', value: '12px' },
+  { label: '13 px', value: '13px' },
+  { label: '13.5 px', value: '13.5px' },
+  { label: '14 px', value: '14px' },
+  { label: '15 px', value: '15px' },
+  { label: '16 px', value: '16px' },
+  { label: '18 px', value: '18px' },
+  { label: '20 px', value: '20px' },
+  { label: '24 px', value: '24px' },
 ]
 
 const blockFormats = [
@@ -208,6 +209,7 @@ export function RichTextEditor({
   const lastEmittedRef = useRef<string | null>(null)
   const [uploading, setUploading] = useState(false)
   const [message, setMessage] = useState<string | null>(null)
+  const [selectedFontSize, setSelectedFontSize] = useState('14px')
 
   useEffect(() => {
     const editor = editorRef.current
@@ -236,6 +238,66 @@ export function RichTextEditor({
       // Ignore unsupported browsers
     }
     document.execCommand(name, false, argument)
+    emitChange()
+  }
+
+  // Áp dụng chính xác cỡ chữ pixel thay vì dùng execCommand('fontSize') bị nhảy cỡ 1-7
+  const applyExactFontSize = (pxSize: string) => {
+    setSelectedFontSize(pxSize)
+    const editor = editorRef.current
+    if (!editor) return
+    editor.focus()
+
+    const selection = window.getSelection()
+    if (!selection || selection.rangeCount === 0) return
+
+    const range = selection.getRangeAt(0)
+    if (!editor.contains(range.commonAncestorContainer)) return
+
+    if (range.collapsed) {
+      // Nếu chưa bôi đen đoạn nào: áp dụng cho đoạn văn bản hiện tại đang đặt con trỏ
+      let node: Node | null = range.startContainer
+      while (node && node !== editor) {
+        if (node.nodeType === Node.ELEMENT_NODE) {
+          const el = node as HTMLElement
+          if (BLOCK_TAGS.has(el.tagName)) {
+            el.style.fontSize = pxSize
+            el.querySelectorAll<HTMLElement>('[style*="font-size"], font[size]').forEach((child) => {
+              child.style.fontSize = ''
+              child.removeAttribute('size')
+            })
+            emitChange()
+            return
+          }
+        }
+        node = node.parentNode
+      }
+      return
+    }
+
+    // Dùng marker tạm thời của execCommand('fontSize') để tách đúng vùng chọn xuyên qua nhiều thẻ
+    document.execCommand('fontSize', false, '7')
+
+    const fontTags = editor.querySelectorAll('font[size="7"]')
+    fontTags.forEach((fontEl) => {
+      const span = document.createElement('span')
+      span.style.fontSize = pxSize
+      while (fontEl.firstChild) {
+        const child = fontEl.firstChild
+        if (child.nodeType === Node.ELEMENT_NODE) {
+          const childEl = child as HTMLElement
+          childEl.style.fontSize = ''
+          childEl.removeAttribute('size')
+          childEl.querySelectorAll<HTMLElement>('[style*="font-size"], font[size]').forEach((nested) => {
+            nested.style.fontSize = ''
+            nested.removeAttribute('size')
+          })
+        }
+        span.appendChild(child)
+      }
+      fontEl.parentNode?.replaceChild(span, fontEl)
+    })
+
     emitChange()
   }
 
@@ -321,7 +383,13 @@ export function RichTextEditor({
         {blockFormats.map((format) => <option key={format.tag} value={format.tag}>{format.label}</option>)}
       </select>
       <label className="sr-only" htmlFor={`${label}-font-size`}>Cỡ chữ</label>
-      <select id={`${label}-font-size`} aria-label="Chọn cỡ chữ" onChange={(event) => command('fontSize', event.target.value)} defaultValue="4" className="h-8 rounded-md border border-slate-200 bg-white px-2 text-xs text-slate-700 outline-none focus:border-sky-400">
+      <select
+        id={`${label}-font-size`}
+        aria-label="Chọn cỡ chữ"
+        value={selectedFontSize}
+        onChange={(event) => applyExactFontSize(event.target.value)}
+        className="h-8 rounded-md border border-slate-200 bg-white px-2 text-xs text-slate-700 outline-none focus:border-sky-400"
+      >
         {fontSizes.map((size) => <option key={size.value} value={size.value}>{size.label}</option>)}
       </select>
       <span className="mx-1 hidden h-5 w-px bg-slate-200 sm:block" />
@@ -364,7 +432,7 @@ export function RichTextEditor({
       aria-multiline="true"
       onInput={emitChange}
       onPaste={handlePaste}
-      className="rich-content prose prose-slate max-w-none overflow-y-auto break-words px-4 py-3 text-sm outline-none [overflow-wrap:anywhere] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-sky-400"
+      className="rich-content prose prose-slate max-w-none overflow-y-auto break-words px-4 py-3 text-[14px] leading-relaxed outline-none [overflow-wrap:anywhere] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-sky-400"
       style={{ minHeight }}
     />
     {message && <p role="alert" className="border-t border-rose-100 bg-rose-50 px-3 py-2 text-xs text-rose-700">{message}</p>}
