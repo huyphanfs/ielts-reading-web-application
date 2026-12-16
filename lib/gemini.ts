@@ -14,7 +14,7 @@ export type GeminiOptions = {
   maxOutputTokens?: number
   tools?: Array<Record<string, unknown>>
   timeoutMs?: number
-  modelOrder?: string[]
+  preferredModels?: string[]
 }
 
 export function getGeminiApiKeys(): string[] {
@@ -41,13 +41,17 @@ export async function callGeminiJson(
   }
 
   const configuredModel = process.env.GEMINI_MODEL?.trim()
-  const defaultOrder = options.modelOrder ?? [
-    'gemini-2.5-flash',
-    'gemini-2.5-flash-lite',
-    'gemini-3-flash-preview',
-  ]
+  // Ưu tiên gemini-2.5-flash qua tất cả các key trước để đảm bảo bóc tách chuẩn,
+  // nếu tất cả key đều hết lượt mới chuyển sang flash-lite và 3-flash-preview.
+  const defaultOrder = options.preferredModels?.length
+    ? options.preferredModels
+    : [
+        'gemini-2.5-flash',
+        'gemini-2.5-flash-lite',
+        'gemini-3-flash-preview',
+      ]
   const models =
-    configuredModel && !options.modelOrder
+    !options.preferredModels?.length && configuredModel
       ? [configuredModel, ...defaultOrder.filter((m) => m !== configuredModel)]
       : defaultOrder
 
@@ -105,7 +109,7 @@ export async function callGeminiJson(
             return { ok: false, status: lastStatus, errorText: lastErrorText }
           }
           if (response.status !== 429) {
-            await sleep(200)
+            await sleep(300)
           }
         }
       } catch (err) {
