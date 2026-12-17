@@ -704,7 +704,7 @@ export async function POST(request: NextRequest) {
         timeoutMs: 15000,
         totalBudgetMs: 35000,
         retryRounds: 1,
-        preferredModels: ['gemini-2.5-flash-lite', 'gemini-2.5-flash', 'gemini-2.0-flash'],
+        preferredModels: ['gemini-3.5-flash-lite', 'gemini-2.5-flash', 'gemini-2.0-flash'],
       })
 
       if (!aiRes.ok) {
@@ -825,7 +825,7 @@ export async function POST(request: NextRequest) {
       timeoutMs: 22000,
       totalBudgetMs: 45000,
       retryRounds: 1,
-      preferredModels: ['gemini-2.5-flash-lite', 'gemini-2.5-flash', 'gemini-2.0-flash'],
+      preferredModels: ['gemini-3.5-flash-lite', 'gemini-2.5-flash', 'gemini-2.0-flash'],
     })
 
     if (!aiRes.ok) {
