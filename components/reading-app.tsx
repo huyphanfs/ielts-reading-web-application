@@ -227,6 +227,7 @@ export function ReadingApp() {
   const [resultTimeSpent, setResultTimeSpent] = useState(0)
 
   const [testTimed, setTestTimed] = useState(true)
+  const [selectedTestId, setSelectedTestId] = useState('')
   const [practiceType, setPracticeType] = useState<'single' | 'full3'>('single')
   const [singlePracticeTimed, setSinglePracticeTimed] = useState(true)
   const [fullPracticeTimed, setFullPracticeTimed] = useState(true)
@@ -247,7 +248,7 @@ export function ReadingApp() {
     setCatalogError(null)
     const [passageResult, testResult, groupResult, questionResult] = await Promise.all([
       supabase.from('passages').select('*').order('passage_part').order('created_at'),
-      supabase.from('tests').select('*').order('created_at'),
+      supabase.from('tests').select('*').order('created_at', { ascending: false }),
       supabase.from('question_groups').select('id,input_type'),
       supabase.from('questions').select('id,passage_id,group_id,accepted_answers'),
     ])
@@ -698,19 +699,62 @@ export function ReadingApp() {
                   <span className="inline-flex items-center gap-1.5 rounded-lg bg-slate-100 px-3 text-xs font-medium text-slate-600"><Clock3 className="size-3.5" />{testTimed ? '60 min' : 'Untimed'}</span>
                 </div>
                 <div className="mt-7 border-t border-slate-100 pt-5">
-                  <div className="mb-3 flex items-center justify-between"><h4 className="text-xs font-bold uppercase tracking-[0.14em] text-slate-500">Available Tests</h4><span className="text-xs text-slate-400">{availableTests.length} {availableTests.length === 1 ? 'test' : 'tests'}</span></div>
+                  <div className="mb-3 flex items-center justify-between">
+                    <h4 className="text-xs font-bold uppercase tracking-[0.14em] text-slate-500">Available Tests</h4>
+                    <span className="text-xs text-slate-400">{availableTests.length} {availableTests.length === 1 ? 'test' : 'tests'}</span>
+                  </div>
                   {availableTests.length ? (
-                    <ul className="space-y-2">
-                      {availableTests.map((test) => {
-                        const valid = Boolean(test.isDemo || (test.passage_1_id && test.passage_2_id && test.passage_3_id))
-                        const questionTotal = test.isDemo ? 40 : [test.passage_1_id, test.passage_2_id, test.passage_3_id].reduce((sum, id) => sum + (id ? counts[id] ?? 0 : 0), 0)
-                        return <li key={test.id}>
-                          <button type="button" disabled={starting || !valid} onClick={() => void startTest(test)} className="flex w-full items-center justify-between rounded-xl border border-sky-200 bg-sky-50/70 px-4 py-3 text-left transition hover:border-sky-300 hover:bg-sky-50 disabled:cursor-not-allowed disabled:opacity-50">
-                            <span><span className="block text-sm font-semibold text-slate-800">{test.title}</span><span className="mt-0.5 block text-xs text-slate-500">3 passages · {questionTotal} questions · {testTimed ? '60 min' : 'Untimed'}{test.isDemo ? ' · Ready to try' : ''}</span></span><ArrowRight className="size-4 text-slate-400" />
-                          </button>
-                        </li>
-                      })}
-                    </ul>
+                    <div className="space-y-3">
+                      <div className="flex gap-2">
+                        <select
+                          aria-label="Select a test"
+                          value={selectedTestId}
+                          onChange={(e) => setSelectedTestId(e.target.value)}
+                          className="h-9 min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 outline-none transition focus:border-sky-400 focus:ring-2 focus:ring-sky-100"
+                        >
+                          <option value="">-- Choose a test ({availableTests.length}) --</option>
+                          {availableTests.map((test) => {
+                            const questionTotal = test.isDemo ? 40 : [test.passage_1_id, test.passage_2_id, test.passage_3_id].reduce((sum, id) => sum + (id ? counts[id] ?? 0 : 0), 0)
+                            return (
+                              <option key={test.id} value={test.id}>
+                                {test.title} · {questionTotal} qs · {testTimed ? '60 min' : 'Untimed'}
+                              </option>
+                            )
+                          })}
+                        </select>
+                        <Button
+                          type="button"
+                          size="sm"
+                          disabled={starting || !selectedTestId}
+                          onClick={() => {
+                            const target = availableTests.find((t) => t.id === selectedTestId)
+                            if (target) void startTest(target)
+                          }}
+                          className="h-9 shrink-0 rounded-lg bg-sky-600 px-3 text-xs font-semibold text-white hover:bg-sky-700 disabled:opacity-50"
+                        >
+                          Start <ArrowRight className="ml-1 size-3.5" />
+                        </Button>
+                      </div>
+                      <ul className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                        {availableTests.map((test) => {
+                          const valid = Boolean(test.isDemo || (test.passage_1_id && test.passage_2_id && test.passage_3_id))
+                          const questionTotal = test.isDemo ? 40 : [test.passage_1_id, test.passage_2_id, test.passage_3_id].reduce((sum, id) => sum + (id ? counts[id] ?? 0 : 0), 0)
+                          return (
+                            <li key={test.id}>
+                              <button
+                                type="button"
+                                disabled={starting || !valid}
+                                onClick={() => void startTest(test)}
+                                className="flex h-full w-full flex-col justify-between rounded-xl border border-sky-200 bg-sky-50/70 px-3 py-2.5 text-left transition hover:border-sky-300 hover:bg-sky-50 disabled:cursor-not-allowed disabled:opacity-50"
+                              >
+                                <span className="line-clamp-1 text-xs font-semibold text-slate-800">{test.title}</span>
+                                <span className="mt-1 block text-[11px] text-slate-500">{questionTotal} qs · {testTimed ? '60m' : 'Untimed'}</span>
+                              </button>
+                            </li>
+                          )
+                        })}
+                      </ul>
+                    </div>
                   ) : <p className="rounded-xl bg-slate-50 px-4 py-3 text-sm text-slate-500">No preset tests available. Use the random test generator once enough Test passages are added.</p>}
                 </div>
               </div>
