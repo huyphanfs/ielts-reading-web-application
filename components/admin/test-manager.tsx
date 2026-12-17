@@ -56,8 +56,22 @@ export function TestManager() {
   useEffect(() => { void loadData() }, [loadData])
 
   const passageMap = useMemo(() => new Map(passages.map((passage) => [passage.id, passage])), [passages])
-  // Chỉ lấy bài đọc phân loại "Test" (is_test_only === true); bỏ qua bài "Practice"
-  const testOnlyPassages = useMemo(() => passages.filter((passage) => passage.is_test_only === true), [passages])
+  // Tập hợp ID các passage đã được đưa vào bất kỳ đề thi nào
+  const usedPassageIds = useMemo(() => {
+    const used = new Set<string>()
+    for (const test of tests) {
+      if (test.passage_1_id) used.add(test.passage_1_id)
+      if (test.passage_2_id) used.add(test.passage_2_id)
+      if (test.passage_3_id) used.add(test.passage_3_id)
+    }
+    return used
+  }, [tests])
+
+  // Chỉ lấy bài đọc phân loại "Test" (is_test_only === true) và CHƯA được đưa vào bài test nào
+  const testOnlyPassages = useMemo(
+    () => passages.filter((passage) => passage.is_test_only === true && !usedPassageIds.has(passage.id)),
+    [passages, usedPassageIds]
+  )
   const optionsForPart = (part: number) => testOnlyPassages.filter((passage) => passage.passage_part === part)
   const total = passageIds.reduce((sum, id) => sum + (counts[id] ?? 0), 0)
   const complete = passageIds.every(Boolean)
@@ -137,7 +151,7 @@ export function TestManager() {
         <div>
           <h2 className="font-bold text-slate-900">Tạo đề thi thủ công</h2>
           <p className="mt-1 text-sm text-slate-500">
-            Chỉ hiển thị các bài đọc được gán phân loại <strong>Test</strong> ({testOnlyPassages.length} bài). Các bài <strong>Practice</strong> sẽ không dùng cho đề thi.
+            Chỉ hiển thị các bài đọc phân loại <strong>Test</strong> chưa được ghép vào đề thi nào ({testOnlyPassages.length} bài còn trống). Bài đã dùng sẽ tự động ẩn khỏi danh sách.
           </p>
         </div>
       </div>
