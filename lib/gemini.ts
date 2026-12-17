@@ -1,4 +1,4 @@
-export const RETRYABLE_STATUSES = new Set([404, 408, 429, 500, 502, 503, 504])
+export const RETRYABLE_STATUSES = new Set([408, 429, 500, 502, 503, 504])
 
 function sleep(ms: number) {
   return new Promise((resolve) => setTimeout(resolve, ms))
@@ -14,6 +14,7 @@ export type GeminiOptions = {
   maxOutputTokens?: number
   tools?: Array<Record<string, unknown>>
   timeoutMs?: number
+  totalBudgetMs?: number
   preferredModels?: string[]
   retryRounds?: number
 }
@@ -44,35 +45,44 @@ export async function callGeminiJson(
   const configuredModel = process.env.GEMINI_MODEL?.trim()
   const defaultOrder = options.preferredModels?.length
     ? options.preferredModels
-    : [
-        'gemini-2.5-flash-lite',
-        'gemini-2.5-flash',
-        'gemini-2.0-flash',
-        'gemini-2.0-flash-lite',
-        'gemini-3-flash-preview',
-      ]
+    : ['gemini-2.5-flash-lite', 'gemini-2.5-flash', 'gemini-2.0-flash']
+
   const models =
     !options.preferredModels?.length && configuredModel
       ? [configuredModel, ...defaultOrder.filter((m) => m !== configuredModel)]
       : defaultOrder
 
-  const retryRounds = options.retryRounds ?? 2
-  const perAttemptTimeout = options.timeoutMs ?? 9000
+  const retryRounds = options.retryRounds ?? 1
+  const perAttemptTimeout = options.timeoutMs ?? 20000
+  const totalBudgetMs = options.totalBudgetMs ?? 45000
+  const deadline = Date.now() + totalBudgetMs
 
   let lastStatus = 502
   let lastErrorText = ''
 
   for (let round = 0; round < retryRounds; round++) {
+    if (Date.now() >= deadline) break
     if (round > 0) {
-      await sleep(350 * round)
+      await sleep(300 * round)
     }
 
     for (const model of models) {
       for (const apiKey of apiKeys) {
+        const remaining = deadline - Date.now()
+        if (remaining < 2000) {
+          return {
+            ok: false,
+            status: 504,
+            errorText: lastErrorText || 'Hết thời gian chờ (timeout budget exceeded).',
+          }
+        }
+
+        const attemptTimeout = Math.min(perAttemptTimeout, remaining)
         const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`
+
         const generationConfig: Record<string, unknown> = {
           responseMimeType: 'application/json',
-          temperature: options.temperature ?? 0.1,
+          temperature: options.temperature ?? 0,
         }
         if (options.maxOutputTokens) {
           generationConfig.maxOutputTokens = options.maxOutputTokens
@@ -102,7 +112,7 @@ export async function callGeminiJson(
               'x-goog-api-key': apiKey,
             },
             body: JSON.stringify(payload),
-            signal: AbortSignal.timeout(perAttemptTimeout),
+            signal: AbortSignal.timeout(attemptTimeout),
           })
 
           if (response.ok) {
@@ -117,7 +127,6 @@ export async function callGeminiJson(
             if (!RETRYABLE_STATUSES.has(response.status)) {
               return { ok: false, status: lastStatus, errorText: lastErrorText }
             }
-            // Chuyển ngay sang key/model dự phòng mà không sleep chặn luồng
           }
         } catch (err) {
           lastStatus = 504
@@ -133,7 +142,8 @@ export async function callGeminiJson(
 export function stripMarkdownFences(text: string): string {
   return text
     .replace(/^```(?:json)?\s*/i, '')
-    .replace(/```\s*$/i, '');
+    .replace(/```\s*$/i, '')
+    .trim()
 }
 
 export function extractJsonObject(text: string): string {
