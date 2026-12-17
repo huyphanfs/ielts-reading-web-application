@@ -118,7 +118,7 @@ function tryFastLocalAnswerParse(
   }
 
   const headerRegex =
-    /^(?:Questions?\s+|Câu\s+)?(\d{1,2})(?:\s*(?:[–\-&,]|\band\b)\s*(\d{1,2}))?(?:\s*[.):\-–]\s*|\s+)(.+)$/i
+    /^(?:Questions?\s+|Câu\s+)?(\d{1,2})(?:\s*(?:[–\-&,]|\band\b)\s*(\d{1,2}))?\s*[.):\-–]?\s*(.+)$/i
   const groupBannerRegex = /^(?:Part\s*\d+|Questions?\s+\d+\s*[–\-]\s*\d+\s*:|Section\s*\d+|Passage\s*\d+)/i
 
   const rawAnswerMap = new Map<number, string[]>()
@@ -701,8 +701,8 @@ export async function POST(request: NextRequest) {
         systemInstruction: FAST_ANSWERS_SYSTEM_PROMPT,
         temperature: 0,
         maxOutputTokens: 2048,
-        timeoutMs: 15000,
-        totalBudgetMs: 35000,
+        timeoutMs: 12000,
+        totalBudgetMs: 25000,
         retryRounds: 1,
         preferredModels: ['gemini-3.5-flash-lite', 'gemini-2.5-flash', 'gemini-2.0-flash'],
       })
@@ -822,8 +822,8 @@ export async function POST(request: NextRequest) {
       systemInstruction: QUESTIONS_SYSTEM_PROMPT,
       temperature: 0,
       maxOutputTokens: 4096,
-      timeoutMs: 22000,
-      totalBudgetMs: 45000,
+      timeoutMs: 15000,
+      totalBudgetMs: 30000,
       retryRounds: 1,
       preferredModels: ['gemini-3.5-flash-lite', 'gemini-2.5-flash', 'gemini-2.0-flash'],
     })
