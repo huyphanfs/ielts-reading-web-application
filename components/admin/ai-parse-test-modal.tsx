@@ -110,13 +110,13 @@ const QUESTION_TYPES = [
 ] as const
 
 const AI_FONT_SIZES = [
-  { label: '12 px', value: '1' },
-  { label: '13 px', value: '2' },
-  { label: '14 px', value: '3' },
-  { label: '15 px', value: '4' },
-  { label: '16 px', value: '5' },
-  { label: '18 px', value: '6' },
-  { label: '20 px', value: '7' },
+  { label: '12 px', value: '12px' },
+  { label: '13 px', value: '13px' },
+  { label: '14 px', value: '14px' },
+  { label: '15 px', value: '15px' },
+  { label: '16 px', value: '16px' },
+  { label: '18 px', value: '18px' },
+  { label: '20 px', value: '20px' },
 ] as const
 
 const BLOCK_TAG_NAMES = new Set([
@@ -146,6 +146,7 @@ const TEXT_ALLOWED_STYLES = new Set([
   'text-indent',
   'font-weight',
   'font-style',
+  'font-size',
   'text-decoration',
   'vertical-align',
 ])
@@ -691,6 +692,29 @@ function RichFormatTextBox({
     onContentChange?.()
   }
 
+  const applyFontSize = (sizePx: string) => {
+    const editor = editorRef.current
+    if (!editor) return
+    editor.focus()
+    const sel = window.getSelection()
+    if (sel && sel.rangeCount > 0 && !sel.isCollapsed && editor.contains(sel.anchorNode)) {
+      // Dùng tạm size="7" rồi đổi thẻ <font size="7"> thành <span style="font-size: XXpx"> để áp đúng pixel
+      document.execCommand('fontSize', false, '7')
+      editor.querySelectorAll('font[size="7"]').forEach((fontEl) => {
+        const span = document.createElement('span')
+        span.style.fontSize = sizePx
+        while (fontEl.firstChild) {
+          span.appendChild(fontEl.firstChild)
+        }
+        fontEl.replaceWith(span)
+      })
+    } else {
+      // Nếu không bôi đen chữ thì đổi cỡ chữ hiển thị mặc định cho cả ô soạn thảo
+      editor.style.fontSize = sizePx
+    }
+    onContentChange?.()
+  }
+
   const toggleFirstLineIndent = () => {
     const editor = editorRef.current
     if (!editor) return
@@ -843,8 +867,8 @@ function RichFormatTextBox({
             <select
               id={`${label}-font-size`}
               aria-label="Chọn cỡ chữ"
-              defaultValue="3"
-              onChange={(e) => exec('fontSize', e.target.value)}
+              defaultValue="14px"
+              onChange={(e) => applyFontSize(e.target.value)}
               className="h-7 rounded-md border border-slate-200 bg-white px-2 text-xs text-slate-700 outline-none focus:border-sky-400"
             >
               {AI_FONT_SIZES.map((size) => (
