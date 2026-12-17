@@ -1449,7 +1449,7 @@ export function AIParseTestModal({
 
       setNotice(`Hoàn tất! Đã cập nhật đáp án & giải thích cho ${updatedCount}/${existingQuestions.length} mục (${finalEffectiveTotal} câu hỏi).`)
     } catch {
-      setError('Lỗi kết nối tới server khi phân tích đáp án.')
+      setError('Lỗi kết nối tới server khi phân tích đáp án (có thể do mạng chậm hoặc server timeout). Vui lòng thử lại.')
     } finally {
       setParsingAnswers(false)
     }
