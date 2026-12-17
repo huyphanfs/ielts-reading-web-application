@@ -700,10 +700,11 @@ export async function POST(request: NextRequest) {
       const aiRes = await callGeminiJson(apiKeys, userPrompt, {
         systemInstruction: FAST_ANSWERS_SYSTEM_PROMPT,
         temperature: 0,
-        maxOutputTokens: 1536,
-        timeoutMs: 8500,
-        retryRounds: 2,
-        preferredModels: ['gemini-2.5-flash-lite', 'gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-2.0-flash-lite', 'gemini-3-flash-preview'],
+        maxOutputTokens: 2048,
+        timeoutMs: 15000,
+        totalBudgetMs: 35000,
+        retryRounds: 1,
+        preferredModels: ['gemini-2.5-flash-lite', 'gemini-2.5-flash', 'gemini-2.0-flash'],
       })
 
       if (!aiRes.ok) {
@@ -820,10 +821,11 @@ export async function POST(request: NextRequest) {
     const aiRes = await callGeminiJson(apiKeys, userPrompt, {
       systemInstruction: QUESTIONS_SYSTEM_PROMPT,
       temperature: 0,
-      maxOutputTokens: 3072,
-      timeoutMs: 9500,
-      retryRounds: 2,
-      preferredModels: ['gemini-2.5-flash-lite', 'gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-2.0-flash-lite', 'gemini-3-flash-preview'],
+      maxOutputTokens: 4096,
+      timeoutMs: 22000,
+      totalBudgetMs: 45000,
+      retryRounds: 1,
+      preferredModels: ['gemini-2.5-flash-lite', 'gemini-2.5-flash', 'gemini-2.0-flash'],
     })
 
     if (!aiRes.ok) {
