@@ -1119,14 +1119,14 @@ export function AIParseTestModal({
     }
   }
 
-  const postParseWithRetry = async (payload: Record<string, unknown>, maxAttempts = 3) => {
+  const postParseWithRetry = async (payload: Record<string, unknown>, maxAttempts = 2) => {
     let lastRes: Response | null = null
     let lastData: Record<string, unknown> = {}
 
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       if (attempt > 1) {
         setNotice(`Máy chủ AI đang bận, tự động thử lại lần ${attempt}/${maxAttempts}...`)
-        await new Promise((r) => setTimeout(r, 900 * attempt))
+        await new Promise((r) => setTimeout(r, 800))
       }
       const res = await fetch('/api/ai-parse-test', {
         method: 'POST',
@@ -1140,7 +1140,8 @@ export function AIParseTestModal({
       if (res.ok) {
         return { res, data }
       }
-      if (![429, 502, 503, 504].includes(res.status)) {
+      // Không retry ở client nếu đã bị timeout (504) hoặc lỗi 4xx
+      if (![429, 502, 503].includes(res.status)) {
         return { res, data }
       }
     }
@@ -1211,48 +1212,61 @@ export function AIParseTestModal({
           .eq('id', activePassageId)
       }
 
-      await supabase.from('questions').delete().eq('passage_id', activePassageId)
-      await supabase.from('question_groups').delete().eq('passage_id', activePassageId)
+      await Promise.all([
+        supabase.from('questions').delete().eq('passage_id', activePassageId),
+        supabase.from('question_groups').delete().eq('passage_id', activePassageId),
+      ])
 
+      const groupPayloads = groups.map((group, gi) => ({
+        passage_id: activePassageId,
+        group_order: gi + 1,
+        instruction: sanitizeHtml(group.instruction ?? ''),
+        question_category: group.question_category,
+        input_type: group.input_type,
+        shared_content: group.shared_content ? sanitizeHtml(group.shared_content) : null,
+        shared_options: group.shared_options ?? null,
+      }))
+
+      const { data: insertedGroups, error: groupError } = await supabase
+        .from('question_groups')
+        .insert(groupPayloads)
+        .select('id, group_order')
+
+      if (groupError || !insertedGroups || insertedGroups.length !== groups.length) {
+        setError('Lỗi khi lưu các nhóm câu hỏi vào Supabase.')
+        return
+      }
+
+      const groupIdByOrder = new Map<number, string>()
+      for (const row of insertedGroups) {
+        groupIdByOrder.set(row.group_order, row.id)
+      }
+
+      const allQuestionRows: Array<Record<string, unknown>> = []
       let totalInserted = 0
-      for (let gi = 0; gi < groups.length; gi++) {
-        const group = groups[gi]
-        const { data: groupData, error: groupError } = await supabase
-          .from('question_groups')
-          .insert({
+
+      groups.forEach((group, gi) => {
+        const groupId = groupIdByOrder.get(gi + 1)
+        if (!groupId) return
+        for (const q of group.questions ?? []) {
+          allQuestionRows.push({
             passage_id: activePassageId,
-            group_order: gi + 1,
-            instruction: sanitizeHtml(group.instruction ?? ''),
-            question_category: group.question_category,
-            input_type: group.input_type,
-            shared_content: group.shared_content ? sanitizeHtml(group.shared_content) : null,
-            shared_options: group.shared_options ?? null,
+            group_id: groupId,
+            question_number: q.question_number,
+            question_text: q.question_text ? sanitizeHtml(q.question_text) : null,
+            options: q.options ?? null,
+            accepted_answers: Array.isArray(q.accepted_answers) ? q.accepted_answers : [],
+            explanation: q.explanation ? sanitizeHtml(q.explanation) : null,
           })
-          .select('id')
-          .single()
-
-        if (groupError || !groupData) {
-          setError(`Lỗi khi lưu nhóm câu hỏi ${gi + 1} vào Supabase.`)
-          return
+          totalInserted += getQuestionSpan(group, q)
         }
+      })
 
-        const questionRows = (group.questions ?? []).map((q) => ({
-          passage_id: activePassageId,
-          group_id: groupData.id,
-          question_number: q.question_number,
-          question_text: q.question_text ? sanitizeHtml(q.question_text) : null,
-          options: q.options ?? null,
-          accepted_answers: Array.isArray(q.accepted_answers) ? q.accepted_answers : [],
-          explanation: q.explanation ? sanitizeHtml(q.explanation) : null,
-        }))
-
-        if (questionRows.length) {
-          const { error: qError } = await supabase.from('questions').insert(questionRows)
-          if (qError) {
-            setError(`Lỗi khi lưu danh sách câu hỏi nhóm ${gi + 1}.`)
-            return
-          }
-          totalInserted += group.questions.reduce((acc, q) => acc + getQuestionSpan(group, q), 0)
+      if (allQuestionRows.length > 0) {
+        const { error: qError } = await supabase.from('questions').insert(allQuestionRows)
+        if (qError) {
+          setError('Lỗi khi lưu danh sách câu hỏi vào Supabase.')
+          return
         }
       }
 
