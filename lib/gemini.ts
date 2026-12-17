@@ -1,4 +1,4 @@
-export const RETRYABLE_STATUSES = new Set([408, 429, 500, 502, 503, 504])
+export const RETRYABLE_STATUSES = new Set([404, 408, 429, 500, 502, 503, 504])
 
 function sleep(ms: number) {
   return new Promise((resolve) => setTimeout(resolve, ms))
@@ -45,7 +45,7 @@ export async function callGeminiJson(
   const configuredModel = process.env.GEMINI_MODEL?.trim()
   const defaultOrder = options.preferredModels?.length
     ? options.preferredModels
-    : ['gemini-2.5-flash-lite', 'gemini-2.5-flash', 'gemini-2.0-flash']
+    : ['gemini-3.5-flash-lite', 'gemini-2.5-flash', 'gemini-2.0-flash']
 
   const models =
     !options.preferredModels?.length && configuredModel
