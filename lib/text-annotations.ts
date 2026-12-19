@@ -76,39 +76,74 @@ export function applyHighlight(root: HTMLElement, highlight: HighlightRange) {
   const range = getRangeAtOffsets(root, highlight.startOffset, highlight.endOffset)
   if (!range) return
 
-  const mark = document.createElement('mark')
-  mark.dataset.highlightId = highlight.id
-  mark.style.backgroundColor = highlight.color
-  mark.style.borderRadius = '2px'
-  mark.style.paddingInline = '0.08em'
+  const ancestor = range.commonAncestorContainer
+  const searchRoot = ancestor.nodeType === Node.TEXT_NODE ? ancestor.parentNode : ancestor
+  if (!searchRoot) return
 
-  try {
-    range.surroundContents(mark)
-  } catch {
-    mark.appendChild(range.extractContents())
-    range.insertNode(mark)
+  const walker = document.createTreeWalker(searchRoot, NodeFilter.SHOW_TEXT)
+  const textNodes: Text[] = []
+
+  let current = walker.nextNode()
+  while (current) {
+    const textNode = current as Text
+    if (textNode.data.trim().length > 0 && range.intersectsNode(textNode)) {
+      textNodes.push(textNode)
+    }
+    current = walker.nextNode()
+  }
+
+  // Duyệt ngược từ cuối về đầu để không làm lệch offset của các TextNode phía trước
+  for (let i = textNodes.length - 1; i >= 0; i--) {
+    const textNode = textNodes[i]
+    const start = textNode === range.startContainer ? range.startOffset : 0
+    const end = textNode === range.endContainer ? range.endOffset : textNode.data.length
+    if (start >= end) continue
+
+    const slice = textNode.data.slice(start, end)
+    if (!slice.trim().length) continue
+
+    try {
+      const subRange = document.createRange()
+      subRange.setStart(textNode, start)
+      subRange.setEnd(textNode, end)
+
+      const mark = document.createElement('mark')
+      mark.dataset.highlightId = highlight.id
+      mark.style.backgroundColor = highlight.color
+      mark.style.borderRadius = '2px'
+      mark.style.paddingInline = '0.08em'
+
+      subRange.surroundContents(mark)
+    } catch {
+      // Bỏ qua text node nếu không thể bọc an toàn
+    }
   }
 }
 
 export function getHighlightIdsInRange(root: HTMLElement, range: Range) {
-  return Array.from(root.querySelectorAll<HTMLElement>('[data-highlight-id]'))
-    .filter((mark) => {
-      try {
-        return range.intersectsNode(mark)
-      } catch {
-        return false
+  const ids = new Set<string>()
+  root.querySelectorAll<HTMLElement>('[data-highlight-id]').forEach((mark) => {
+    try {
+      if (range.intersectsNode(mark) && mark.dataset.highlightId) {
+        ids.add(mark.dataset.highlightId)
       }
-    })
-    .map((mark) => mark.dataset.highlightId)
-    .filter((id): id is string => Boolean(id))
+    } catch {
+      // ignore
+    }
+  })
+  return Array.from(ids)
 }
 
 export function removeHighlight(root: HTMLElement | null, id: string) {
-  const mark = root?.querySelector<HTMLElement>(`[data-highlight-id="${CSS.escape(id)}"]`)
-  if (!mark?.parentNode) return
+  if (!root) return
+  const marks = root.querySelectorAll<HTMLElement>(`[data-highlight-id="${CSS.escape(id)}"]`)
+  if (!marks.length) return
 
-  const parent = mark.parentNode
-  while (mark.firstChild) parent.insertBefore(mark.firstChild, mark)
-  parent.removeChild(mark)
-  parent.normalize()
+  marks.forEach((mark) => {
+    const parent = mark.parentNode
+    if (!parent) return
+    while (mark.firstChild) parent.insertBefore(mark.firstChild, mark)
+    parent.removeChild(mark)
+    parent.normalize()
+  })
 }
