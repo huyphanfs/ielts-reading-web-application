@@ -133,6 +133,12 @@ button, input, select, textarea { font: inherit; }
 .question-rich-content ol { padding-left: 1.35rem; margin: 0.45rem 0; font-size: 16px; }
 .question-rich-content li { margin: 0.3rem 0; font-size: 16px; }
 
+/* Ẩn mọi thẻ highlight rỗng để không xuất hiện vạch dọc */
+mark:empty,
+[data-highlight-id]:empty {
+  display: none;
+}
+
 /* Chỗ trống dạng số in đậm + dấu chấm (7....................) trong Summary/Table/Note */
 .inline-blank-marker {
   display: inline;
