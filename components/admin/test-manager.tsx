@@ -147,7 +147,7 @@ export function TestManager() {
 
     <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6">
       <div className="mb-5 flex items-start gap-3">
-        <span className="flex size-10 items-center justify-center rounded-xl bg-sky-50 text-sky-700"><CirclePlus className="size-5" /></span>
+        <span className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-sky-50 text-sky-700"><CirclePlus className="size-5" /></span>
         <div>
           <h2 className="font-bold text-slate-900">Tạo đề thi thủ công</h2>
           <p className="mt-1 text-sm text-slate-500">
@@ -156,7 +156,10 @@ export function TestManager() {
         </div>
       </div>
       <form onSubmit={(event) => void saveTest(event)} className="space-y-4">
-        <label className="block text-xs font-semibold text-slate-600">Tên đề thi<input value={title} onChange={(event) => setTitle(event.target.value)} placeholder={`Test ${tests.length + 1}`} className="mt-1.5 h-10 w-full max-w-[520px] rounded-lg border border-slate-200 px-3 text-sm outline-none focus:border-sky-400" /></label>
+        <div className="flex flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-3">
+          <label htmlFor="test-title-input" className="shrink-0 text-xs font-semibold text-slate-600">Tên đề thi</label>
+          <input id="test-title-input" value={title} onChange={(event) => setTitle(event.target.value)} placeholder={`Test ${tests.length + 1}`} className="h-10 w-full max-w-[520px] rounded-lg border border-slate-200 px-3 text-sm outline-none focus:border-sky-400" />
+        </div>
         <div className="grid gap-3 md:grid-cols-3">
           {[1, 2, 3].map((part, index) => (
             <label key={part} className="text-xs font-semibold text-slate-600">
@@ -186,7 +189,7 @@ export function TestManager() {
       {loading ? <div className="flex items-center gap-2 p-6 text-sm text-slate-500"><LoaderCircle className="size-4 animate-spin" />Đang tải…</div> : tests.length ? <div className="overflow-x-auto"><table className="w-full min-w-[820px] text-left text-sm"><thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500"><tr><th className="px-5 py-3 font-semibold">Tên đề</th><th className="px-4 py-3 font-semibold">Passage 1</th><th className="px-4 py-3 font-semibold">Passage 2</th><th className="px-4 py-3 font-semibold">Passage 3</th><th className="px-4 py-3 text-center font-semibold">Tổng câu</th><th className="px-5 py-3 text-right font-semibold">Thao tác</th></tr></thead><tbody className="divide-y divide-slate-100">{tests.map((test) => {
         const ids = [test.passage_1_id, test.passage_2_id, test.passage_3_id]
         const count = ids.reduce((sum, id) => sum + (id ? counts[id] ?? 0 : 0), 0)
-        return <tr key={test.id} className="hover:bg-slate-50/70"><th className="px-5 py-4 font-semibold text-slate-900">{test.title}</th>{ids.map((id, index) => <td key={index} className="max-w-48 truncate px-4 py-4 text-slate-600">{id ? passageMap.get(id)?.title ?? 'Bài đọc không còn tồn tại' : 'Chưa gán'}</td>)}<td className="px-4 py-4 text-center"><span className={`rounded-full px-2.5 py-1 text-xs font-bold ${count === 40 ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700'}`}>{count}/40</span></td><td className="px-5 py-4 text-right"><Button variant="ghost" size="icon-sm" onClick={() => void deleteTest(test)} aria-label={`Xóa ${test.title}`} className="text-slate-400 hover:bg-rose-50 hover:text-rose-700"><Trash2 className="size-4" /></Button></td></tr>
+        return <tr key={test.id} className="hover:bg-slate-50/70"><th className="px-5 py-4 align-top font-semibold text-slate-900">{test.title}</th>{ids.map((id, index) => <td key={index} className="max-w-[260px] px-4 py-4 align-top whitespace-normal break-words leading-snug text-slate-600">{id ? passageMap.get(id)?.title ?? 'Bài đọc không còn tồn tại' : 'Chưa gán'}</td>)}<td className="px-4 py-4 align-top text-center"><span className={`rounded-full px-2.5 py-1 text-xs font-bold ${count === 40 ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700'}`}>{count}/40</span></td><td className="px-5 py-4 align-top text-right"><Button variant="ghost" size="icon-sm" onClick={() => void deleteTest(test)} aria-label={`Xóa ${test.title}`} className="text-slate-400 hover:bg-rose-50 hover:text-rose-700"><Trash2 className="size-4" /></Button></td></tr>
       })}</tbody></table></div> : <div className="p-10 text-center"><p className="text-sm font-semibold text-slate-800">Chưa có đề thi</p><p className="mt-1 text-xs text-slate-500">Tạo đề đầu tiên khi thư viện có các bài đọc đủ câu hỏi.</p></div>}
     </section>
   </div>
